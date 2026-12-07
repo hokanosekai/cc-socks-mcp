@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -223,9 +224,8 @@ def _extract_turn_from_record(
     )
 
 
-def _iter_jsonl_objects(raw_bytes: bytes) -> Iterable[dict[str, Any]]:
-    text = raw_bytes.decode("utf-8", errors="replace")
-    for line in text.splitlines():
+def _iter_jsonl_lines(lines: Iterable[str]) -> Iterable[dict[str, Any]]:
+    for line in lines:
         stripped = line.strip()
         if not stripped:
             continue
@@ -235,6 +235,11 @@ def _iter_jsonl_objects(raw_bytes: bytes) -> Iterable[dict[str, Any]]:
             continue
         if isinstance(obj, dict):
             yield obj
+
+
+def _iter_jsonl_objects(raw_bytes: bytes) -> Iterable[dict[str, Any]]:
+    text = raw_bytes.decode("utf-8", errors="replace")
+    return _iter_jsonl_lines(text.splitlines())
 
 
 def _scan_saved_session_metadata(path: Path, size_bytes: int) -> dict[str, str | None]:
@@ -546,30 +551,37 @@ class SessionStore:
         """Read and summarize conversation turns from a session's `.jsonl` transcript."""
         session_id, path = self.find_transcript_path(target)
 
+        total_turns = 0
+        tail_buffer: deque[TranscriptTurn] | None = (
+            deque(maxlen=limit) if tail and limit > 0 else None
+        )
+        head_turns: list[TranscriptTurn] = []
+
         try:
-            raw_bytes = path.read_bytes()
+            with path.open("r", encoding="utf-8", errors="replace") as fh:
+                for obj in _iter_jsonl_lines(fh):
+                    turn = _extract_turn_from_record(
+                        obj,
+                        include_tools=include_tools,
+                        max_chars=max_chars_per_turn,
+                    )
+                    if turn is None:
+                        continue
+                    total_turns += 1
+                    if limit <= 0:
+                        continue
+                    if tail_buffer is not None:
+                        tail_buffer.append(turn)
+                    elif len(head_turns) < limit:
+                        head_turns.append(turn)
         except OSError as exc:
             raise TargetNotFoundError(
                 f"Transcript file unreadable for session {session_id!r}: {exc}"
             ) from exc
 
-        turns: list[TranscriptTurn] = []
-        for obj in _iter_jsonl_objects(raw_bytes):
-            turn = _extract_turn_from_record(
-                obj,
-                include_tools=include_tools,
-                max_chars=max_chars_per_turn,
-            )
-            if turn is not None:
-                turns.append(turn)
-
-        total_turns = len(turns)
-        if limit <= 0:
-            selected: list[TranscriptTurn] = []
-        elif tail:
-            selected = turns[-limit:]
-        else:
-            selected = turns[:limit]
+        selected: list[TranscriptTurn] = (
+            list(tail_buffer) if tail_buffer is not None else head_turns
+        )
 
         serialized_turns: list[dict[str, Any]] = []
         for turn in selected:

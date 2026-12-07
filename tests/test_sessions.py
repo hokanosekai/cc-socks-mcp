@@ -475,3 +475,49 @@ def test_find_transcript_path_and_read_transcript_slicing(tmp_path):
     head_res = store.read_transcript(pid, limit=2, tail=False)
     assert [t["text"] for t in head_res["turns"]] == ["turn-0", "turn-1"]
     assert head_res["truncated"] is True
+
+
+def test_read_transcript_streams_without_full_file_materialization(tmp_path, monkeypatch):
+    proj_dir = tmp_path / "projects" / "-repo-stream"
+    proj_dir.mkdir(parents=True)
+    jsonl_path = proj_dir / "sess-stream.jsonl"
+
+    with jsonl_path.open("w", encoding="utf-8") as fh:
+        for i in range(50):
+            fh.write(
+                json.dumps(
+                    {
+                        "type": "user" if i % 2 == 0 else "assistant",
+                        "timestamp": f"2026-12-07T10:00:{i:02d}Z",
+                        "message": {
+                            "role": "user" if i % 2 == 0 else "assistant",
+                            "content": f"msg-{i} " + ("Z" * 1024),
+                        },
+                    }
+                )
+                + "\n"
+            )
+
+    def _forbid_full_read(*args, **kwargs):
+        raise AssertionError("read_transcript must stream instead of reading whole file")
+
+    monkeypatch.setattr(Path, "read_bytes", _forbid_full_read)
+    monkeypatch.setattr(Path, "read_text", _forbid_full_read)
+
+    store = SessionStore(tmp_path)
+
+    tail_res = store.read_transcript("sess-stream", limit=3, tail=True, max_chars_per_turn=40)
+    assert tail_res["total_turns"] == 50
+    assert tail_res["truncated"] is True
+    assert [t["text"].split(" ")[0] for t in tail_res["turns"]] == ["msg-47", "msg-48", "msg-49"]
+    assert all(len(t["text"]) <= 40 for t in tail_res["turns"])
+
+    head_res = store.read_transcript("sess-stream", limit=3, tail=False, max_chars_per_turn=40)
+    assert head_res["total_turns"] == 50
+    assert head_res["truncated"] is True
+    assert [t["text"].split(" ")[0] for t in head_res["turns"]] == ["msg-0", "msg-1", "msg-2"]
+
+    zero_res = store.read_transcript("sess-stream", limit=0, tail=True)
+    assert zero_res["total_turns"] == 50
+    assert zero_res["truncated"] is True
+    assert zero_res["turns"] == []
