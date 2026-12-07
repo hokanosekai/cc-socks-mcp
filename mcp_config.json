@@ -1,7 +1,12 @@
 {
   "mcpServers": {
     "cc-socks": {
-      "command": "cc-socks-mcp",
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/hokanosekai/cc-socks-mcp",
+        "cc-socks-mcp"
+      ],
       "env": {
         "CC_SOCKS_CLAUDE_BIN": "claude",
         "CC_SOCKS_PEER_NAME": "antigravity",

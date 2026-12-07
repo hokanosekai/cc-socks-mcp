@@ -74,21 +74,34 @@ Add `cc-socks-mcp` to any stdio MCP client configuration (`mcp_config.json`, Cla
 
 ## Antigravity Plugin Installation
 
-A portable Antigravity plugin template is bundled under [`plugins/antigravity/`](plugins/antigravity/):
+This repository is itself a ready-to-install Antigravity plugin (`plugin.json`, `mcp_config.json`, `skills/`, `rules/`, and `assets/` live at the repository root).
+
+### Direct install from GitHub (recommended)
+
+Install directly with the Antigravity CLI:
 
 ```bash
+agy plugin install https://github.com/hokanosekai/cc-socks-mcp
+```
+
+Or clone directly into your global Antigravity plugins directory:
+
+```bash
+git clone https://github.com/hokanosekai/cc-socks-mcp.git ~/.gemini/config/plugins/cc-socks
+```
+
+The default root [`mcp_config.json`](mcp_config.json) runs `cc-socks-mcp` via `uvx --from git+https://github.com/hokanosekai/cc-socks-mcp cc-socks-mcp` with zero separate Python installation.
+
+### Local development / custom launcher install
+
+If you want faster startup (via an installed binary) or machine-local `CC_SOCKS_CLAUDE_BIN` / `CC_SOCKS_PROFILES` overrides without dirtying the git checkout:
+
+```bash
+uv tool install --editable .
 make install-antigravity-plugin
 ```
 
-Or copy it manually to `~/.gemini/config/plugins/cc-socks/`:
-
-```bash
-mkdir -p ~/.gemini/config/plugins/cc-socks
-cp -r plugins/antigravity/plugin.json plugins/antigravity/README.md plugins/antigravity/assets plugins/antigravity/rules plugins/antigravity/skills ~/.gemini/config/plugins/cc-socks/
-cp plugins/antigravity/mcp_config.example.json ~/.gemini/config/plugins/cc-socks/mcp_config.json
-```
-
-Then update `~/.gemini/config/plugins/cc-socks/mcp_config.json` with your local `cc-socks-mcp` binary path, `CC_SOCKS_CLAUDE_BIN`, and any optional `CC_SOCKS_PROFILES` mapping.
+Then edit `~/.gemini/config/plugins/cc-socks/mcp_config.json` (subsequent `make install-antigravity-plugin` runs preserve an existing `mcp_config.json`).
 
 ## Environment Variables
 
