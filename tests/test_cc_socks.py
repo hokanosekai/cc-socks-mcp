@@ -1,4 +1,6 @@
+import errno
 import json
+import os
 import socket
 import stat
 import tempfile
@@ -237,6 +239,24 @@ def test_errors_never_leak_peer_token(tmp_path):
         with pytest.raises(PeerTransportError) as exc_corrupt:
             transport.send_message(corrupt_target, "hello", connect_timeout=0.5)
         assert "deadbeef12345678" not in str(exc_corrupt.value)
+
+        # Also ensure invalid UTF-8 bytes in a .key file raise PeerTransportError without leaking
+        bad_utf8_sock = str(Path(sock_root) / "900023.sock")
+        kp_bad_utf8 = key_file_path(sessions_dir, 900023, bad_utf8_sock)
+        kp_bad_utf8.write_bytes(
+            b'{"peerToken": "' + secret.encode("utf-8") + b'\xff\xfe"}'
+        )
+        bad_utf8_target = _make_live_session(
+            pid=900023,
+            session_id="sess-bad-utf8",
+            socket_path=bad_utf8_sock,
+        )
+        with pytest.raises(PeerTransportError) as exc_utf8:
+            transport.send_message(bad_utf8_target, "hello", connect_timeout=0.5)
+        assert "deadbeef12345678" not in str(exc_utf8.value)
+        assert secret not in str(exc_utf8.value)
+        assert exc_utf8.value.__cause__ is None
+        assert exc_utf8.value.__suppress_context__ is True
 
 
 def test_stalled_socket_times_out_cleanly(tmp_path):
@@ -552,4 +572,67 @@ def test_wait_for_inbox_reply_returns_none_on_timeout(tmp_path):
                 timeout_seconds=0.05,
             )
             assert reply is None
+
+
+@pytest.mark.parametrize("shutdown_errno", [errno.ENOTCONN, errno.EPIPE])
+def test_send_message_tolerates_shutdown_enotconn_and_epipe_on_fast_close(
+    tmp_path, monkeypatch, shutdown_errno
+):
+    secret = "0123456789abcdef0123456789abcdef"
+    claude_dir = tmp_path / ".claude"
+    sessions_dir = claude_dir / "sessions"
+    sessions_dir.mkdir(parents=True)
+
+    with tempfile.TemporaryDirectory(prefix="ccs-") as sock_root:
+        peer_sock_path = str(Path(sock_root) / "900120.sock")
+        key_file_path(sessions_dir, 900120, peer_sock_path).write_text(
+            json.dumps({"peerToken": secret, "procStart": "1", "pidDomain": "test"}),
+            encoding="utf-8",
+        )
+
+        received_chunks: list[bytes] = []
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(peer_sock_path)
+        srv.listen(2)
+
+        def _fast_close_peer() -> None:
+            conn, _ = srv.accept()
+            try:
+                received_chunks.append(conn.recv(4096))
+            finally:
+                conn.close()
+
+        t = threading.Thread(target=_fast_close_peer, daemon=True)
+        t.start()
+
+        real_socket = socket.socket
+
+        class _ShutdownErrorSocket:
+            def __init__(self, *args, **kwargs):
+                self._inner = real_socket(*args, **kwargs)
+
+            def shutdown(self, how: int) -> None:
+                raise OSError(shutdown_errno, os.strerror(shutdown_errno))
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+        monkeypatch.setattr(socket, "socket", _ShutdownErrorSocket)
+
+        cfg = _make_config(claude_dir, Path(sock_root), register_peer=False)
+        transport = CcSocksTransport(cfg, pid=900121)
+        try:
+            res = transport.send_message(
+                _make_live_session(
+                    pid=900120, session_id="s-fast-close", socket_path=peer_sock_path
+                ),
+                "fast close payload",
+            )
+            assert res["delivered"] is True
+        finally:
+            srv.close()
+            t.join(timeout=2.0)
+
+        assert b"fast close payload" in b"".join(received_chunks)
+
 

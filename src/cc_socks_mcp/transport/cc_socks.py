@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import hmac
 import json
@@ -537,7 +538,7 @@ class CcSocksTransport:
         target_key_path = key_file_path(sessions_dir, target.pid, target.messaging_socket_path)
         try:
             raw_text = target_key_path.read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             raise PeerTransportError(
                 f"Unable to read peer key file for pid {target.pid} at {target_key_path}"
             ) from None
@@ -610,7 +611,11 @@ class CcSocksTransport:
             sock.settimeout(connect_timeout)
             sock.connect(target.messaging_socket_path)
             sock.sendall(wire_bytes)
-            sock.shutdown(socket.SHUT_WR)
+            try:
+                sock.shutdown(socket.SHUT_WR)
+            except OSError as exc:
+                if exc.errno not in (errno.ENOTCONN, errno.EPIPE):
+                    raise
 
             while True:
                 remaining = deadline - time.monotonic()
