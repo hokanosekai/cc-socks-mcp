@@ -110,8 +110,11 @@ def test_send_message_roundtrip_and_peer_reply(tmp_path):
                 assert reg_data["pid"] == transport.pid
                 assert reg_data["sessionId"] == transport.session_id
                 assert reg_data["peerProtocol"] == 1
-                assert reg_data["peerFeatures"] == ["notify_idle"]
-                assert reg_data["kind"] == "external"
+                assert reg_data["peerFeatures"] == [
+                    "notify_idle",
+                    "reply_across_default_dirs",
+                ]
+                assert reg_data["kind"] == "interactive"
                 assert reg_data["entrypoint"] == "mcp"
                 assert reg_data["messagingSocketPath"] == str(transport.socket_path)
                 assert reg_data["status"] == "idle"
@@ -767,3 +770,110 @@ def test_read_inbox_predicate_clears_only_matching_messages(tmp_path):
             sender_b.close()
             sender_a.close()
             receiver.close()
+
+
+def test_cross_session_message_wire_envelope_and_inbound_unwrap(tmp_path):
+    claude_dir = tmp_path / ".claude"
+    sessions_dir = claude_dir / "sessions"
+    sessions_dir.mkdir(parents=True)
+
+    with tempfile.TemporaryDirectory(prefix="ccs-") as sock_root:
+        socket_dir = Path(sock_root) / "s"
+        socket_dir.mkdir(mode=0o700)
+        raw_sock_path = socket_dir / "900170.sock"
+        raw_token = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"
+        key_file_path(sessions_dir, 900170, str(raw_sock_path)).write_text(
+            json.dumps({"peerToken": raw_token, "procStart": "1", "pidDomain": "linux:t:pid:[1]"}),
+            encoding="utf-8",
+        )
+
+        captured_frames: list[dict[str, object]] = []
+        raw_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        raw_srv.bind(str(raw_sock_path))
+        raw_srv.listen(4)
+        raw_srv.settimeout(3.0)
+
+        def _capture_one() -> None:
+            conn, _ = raw_srv.accept()
+            with conn:
+                data = b""
+                while True:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                for line in data.decode("utf-8").splitlines():
+                    if line.strip():
+                        captured_frames.append(json.loads(line))
+                conn.sendall(b'{"ok": true}\n')
+
+        capture_thread = threading.Thread(target=_capture_one, daemon=True)
+        capture_thread.start()
+
+        sender = CcSocksTransport(
+            _make_config(claude_dir, socket_dir, peer_name="antigravity"),
+            pid=900171,
+        )
+        try:
+            sender.start()
+            assert sender.socket_path is not None
+            raw_target = _make_live_session(
+                pid=900170,
+                session_id="sess-raw",
+                name="raw-peer",
+                socket_path=str(raw_sock_path),
+            )
+            sender.send_message(raw_target, "Ping body")
+            capture_thread.join(timeout=3.0)
+
+            assert len(captured_frames) == 2
+            wire_msg = captured_frames[1]["message"]
+            assert isinstance(wire_msg, dict)
+            expected_tag = (
+                f'<cross-session-message from="uds:{sender.socket_path}" '
+                'from-name="antigravity" from-mode="prompting">\n'
+                "Ping body\n"
+                "</cross-session-message>"
+            )
+            assert wire_msg["content"] == expected_tag
+
+            # Simulate an inbound Claude Code peer reply whose `from` is only in XML wrapper.
+            assert sender.key_path is not None
+            sender_token = json.loads(sender.key_path.read_text(encoding="utf-8"))["peerToken"]
+            reply_xml = (
+                f'<cross-session-message from="uds:{raw_sock_path}" '
+                'from-name="planner" from-mode="prompting">\n'
+                "PONG from planner\n"
+                "</cross-session-message>"
+            )
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cli:
+                cli.connect(str(sender.socket_path))
+                cli.sendall(
+                    (
+                        json.dumps({"type": "auth", "token": sender_token})
+                        + "\n"
+                        + json.dumps(
+                            {
+                                "msgV": 1,
+                                "type": "user",
+                                "message": {"role": "user", "content": reply_xml},
+                            }
+                        )
+                        + "\n"
+                    ).encode("utf-8")
+                )
+                cli.shutdown(socket.SHUT_WR)
+                cli.recv(1024)
+
+            replied = sender.wait_for_inbox_reply(
+                from_session_id=None,
+                from_socket_path=str(raw_sock_path),
+                since_seq=0,
+                timeout_seconds=2.0,
+            )
+            assert replied is not None
+            assert replied.from_uri == f"uds:{raw_sock_path}"
+            assert replied.content == "PONG from planner"
+        finally:
+            sender.close()
+            raw_srv.close()

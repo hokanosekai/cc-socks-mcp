@@ -5,8 +5,10 @@ from __future__ import annotations
 import errno
 import hashlib
 import hmac
+import html
 import json
 import os
+import re
 import secrets
 import socket
 import threading
@@ -29,6 +31,11 @@ _INBOX_MAXLEN = 200
 _MAX_LINE_BYTES = 1024 * 1024
 _ACCEPT_TIMEOUT = 0.2
 _CLIENT_IO_TIMEOUT = 5.0
+_CROSS_SESSION_MSG_RE = re.compile(
+    r"^\s*<cross-session-message\b([^>]*)>(.*)</cross-session-message>\s*$",
+    re.DOTALL,
+)
+_XML_ATTR_RE = re.compile(r'([A-Za-z0-9_-]+)="([^"]*)"')
 
 
 class UnsupportedProtocolError(RuntimeError):
@@ -110,9 +117,9 @@ def _read_pid_domain() -> str:
         pass
 
     if machine_id and pid_ns:
-        return f"{machine_id}:{pid_ns}"
+        return f"linux:{machine_id}:{pid_ns}"
     if machine_id:
-        return f"{machine_id}:default"
+        return f"linux:{machine_id}:default"
     if pid_ns:
         return f"{socket.gethostname()}:{pid_ns}"
     return f"{socket.gethostname()}:default"
@@ -153,6 +160,44 @@ def _read_ndjson_line(
                 return line
             return None
         buf.extend(chunk)
+
+
+def _wrap_cross_session_message(
+    body: str,
+    *,
+    from_uri: str,
+    from_name: str,
+    from_mode: str = "prompting",
+) -> str:
+    """Wrap a peer message body in Claude Code's `<cross-session-message>` envelope."""
+    if body.lstrip().startswith("<cross-session-message "):
+        return body
+    safe_from = html.escape(from_uri, quote=True)
+    safe_name = html.escape(from_name, quote=True)
+    safe_mode = html.escape(from_mode, quote=True)
+    return (
+        f'<cross-session-message from="{safe_from}" '
+        f'from-name="{safe_name}" from-mode="{safe_mode}">\n'
+        f"{body}\n"
+        "</cross-session-message>"
+    )
+
+
+def _unwrap_cross_session_message(content: str) -> tuple[str, dict[str, str]]:
+    """Extract attributes and inner body from `<cross-session-message>` if present."""
+    match = _CROSS_SESSION_MSG_RE.match(content)
+    if not match:
+        return content, {}
+    attr_text, inner = match.group(1), match.group(2)
+    attrs = {
+        key: html.unescape(val)
+        for key, val in _XML_ATTR_RE.findall(attr_text)
+    }
+    if inner.startswith("\n"):
+        inner = inner[1:]
+    if inner.endswith("\n"):
+        inner = inner[:-1]
+    return inner, attrs
 
 
 def _extract_message_content(frame: dict[str, Any]) -> str:
@@ -332,8 +377,8 @@ class CcSocksTransport:
                         "procStart": proc_start,
                         "version": __version__,
                         "peerProtocol": SUPPORTED_PEER_PROTOCOL,
-                        "peerFeatures": ["notify_idle"],
-                        "kind": "external",
+                        "peerFeatures": ["notify_idle", "reply_across_default_dirs"],
+                        "kind": "interactive",
                         "entrypoint": "mcp",
                         "pidDomain": pid_domain,
                         "messagingSocketPath": str(sock_path),
@@ -513,7 +558,13 @@ class CcSocksTransport:
                 raw_type = (
                     raw_type_val if isinstance(raw_type_val, str) and raw_type_val else "user"
                 )
-                content = _extract_message_content(frame)
+                content, wrapper_attrs = _unwrap_cross_session_message(
+                    _extract_message_content(frame)
+                )
+                if not from_uri and wrapper_attrs.get("from"):
+                    from_uri = wrapper_attrs["from"]
+                if session_id is None and wrapper_attrs.get("from-session"):
+                    session_id = wrapper_attrs["from-session"]
 
                 with self._inbox_cond:
                     self._seq += 1
@@ -595,16 +646,23 @@ class CcSocksTransport:
         msg_id = str(uuid.uuid4())
 
         auth_frame = {"type": "auth", "token": peer_token}
+        wire_content = message
         msg_frame: dict[str, Any] = {
             "msgV": SUPPORTED_PEER_PROTOCOL,
             "type": "user",
             "msg_id": msg_id,
             "session_id": target.session_id,
             "priority": priority,
-            "message": {"role": "user", "content": message},
+            "message": {"role": "user", "content": wire_content},
         }
         if self.config.register_peer and self._socket_path is not None:
-            msg_frame["from"] = f"uds:{self._socket_path}"
+            from_uri = f"uds:{self._socket_path}"
+            msg_frame["from"] = from_uri
+            msg_frame["message"]["content"] = _wrap_cross_session_message(
+                message,
+                from_uri=from_uri,
+                from_name=self.config.peer_name,
+            )
 
         wire_bytes = (
             json.dumps(auth_frame) + "\n" + json.dumps(msg_frame) + "\n"
