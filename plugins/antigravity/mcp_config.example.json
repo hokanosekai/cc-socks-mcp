@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "cc-socks": {
+      "command": "cc-socks-mcp",
+      "env": {
+        "CC_SOCKS_CLAUDE_BIN": "claude",
+        "CC_SOCKS_PEER_NAME": "antigravity",
+        "CC_SOCKS_DEFAULT_PERMISSION_MODE": "acceptEdits"
+      }
+    }
+  }
+}

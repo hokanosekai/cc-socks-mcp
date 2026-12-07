@@ -13,6 +13,7 @@ format:
 
 install-antigravity-plugin:
 	mkdir -p "$(PLUGIN_DIR)"
+	rm -rf "$(PLUGIN_DIR)/assets" "$(PLUGIN_DIR)/rules" "$(PLUGIN_DIR)/skills"
 	cp -r plugins/antigravity/plugin.json plugins/antigravity/README.md plugins/antigravity/assets plugins/antigravity/rules plugins/antigravity/skills "$(PLUGIN_DIR)/"
 	@if [ ! -f "$(PLUGIN_DIR)/mcp_config.json" ]; then \
 		cp plugins/antigravity/mcp_config.example.json "$(PLUGIN_DIR)/mcp_config.json"; \
