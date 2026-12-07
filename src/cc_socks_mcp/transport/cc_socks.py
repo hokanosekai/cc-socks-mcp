@@ -579,8 +579,10 @@ class CcSocksTransport:
                     )
                     self._inbox.append(msg)
                     self._inbox_cond.notify_all()
-
-                _send_json_line(conn, {"ok": True, "msg_id": msg_id})
+                # Match Claude Code's peer server: emit no response bytes on
+                # success and close cleanly once the client half-closes (EOF).
+                # Writing bytes on success stalls Node/Bun clients that wait
+                # for 'end'/'close' without attaching a 'data' listener.
         except (OSError, ValueError):
             pass
         finally:

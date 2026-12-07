@@ -700,7 +700,6 @@ def test_wait_for_inbox_reply_skips_empty_content_control_frames(tmp_path):
                         + "\n"
                     )
                     conn.sendall((auth + idle_frame).encode("utf-8"))
-                    conn.recv(4096)
                     time.sleep(0.05)
                     reply_frame = (
                         json.dumps(
@@ -715,7 +714,8 @@ def test_wait_for_inbox_reply_skips_empty_content_control_frames(tmp_path):
                         + "\n"
                     )
                     conn.sendall(reply_frame.encode("utf-8"))
-                    conn.recv(4096)
+                    conn.shutdown(socket.SHUT_WR)
+                    assert conn.recv(4096) == b""
 
             sender = threading.Thread(target=_send_control_then_reply, daemon=True)
             sender.start()
@@ -863,7 +863,9 @@ def test_cross_session_message_wire_envelope_and_inbound_unwrap(tmp_path):
                     ).encode("utf-8")
                 )
                 cli.shutdown(socket.SHUT_WR)
-                cli.recv(1024)
+                # Server must emit zero bytes on success and close cleanly on EOF
+                # so Node/Bun peer clients do not stall waiting for 'end'/'close'.
+                assert cli.recv(1024) == b""
 
             replied = sender.wait_for_inbox_reply(
                 from_session_id=None,
