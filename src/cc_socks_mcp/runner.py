@@ -141,7 +141,7 @@ def _parse_claude_output(
         if isinstance(parsed, dict):
             payload = dict(parsed)
             payload["exit_code"] = exit_code
-            payload["is_error"] = bool(parsed.get("is_error", exit_code != 0))
+            payload["is_error"] = bool(parsed.get("is_error")) or (exit_code != 0)
             payload["stderr"] = stderr_text
             payload["auto_forked"] = auto_forked
             return payload
@@ -229,15 +229,17 @@ class ClaudeRunner:
         if fork_session and not resume_session_id:
             raise ValueError("fork_session=True requires resume_session_id")
 
+        cleaned_resume_id: str | None = None
         auto_forked = False
         effective_fork = False
         if resume_session_id is not None:
             if not isinstance(resume_session_id, str) or not resume_session_id.strip():
                 raise ValueError("resume_session_id must be a non-empty string")
-            if self.sessions.is_session_live(resume_session_id):
+            cleaned_resume_id = resume_session_id.strip()
+            if self.sessions.is_session_live(cleaned_resume_id):
                 if fork_session is False:
                     raise LiveSessionResumeError(
-                        f"Session {resume_session_id!r} is currently live; use "
+                        f"Session {cleaned_resume_id!r} is currently live; use "
                         "send_to_live_session to message it or pass fork_session=True to fork."
                     )
                 if fork_session is None:
@@ -267,8 +269,8 @@ class ClaudeRunner:
             argv.extend(["--max-turns", str(max_turns)])
         if append_system_prompt:
             argv.extend(["--append-system-prompt", append_system_prompt])
-        if resume_session_id is not None:
-            argv.extend(["--resume", resume_session_id])
+        if cleaned_resume_id is not None:
+            argv.extend(["--resume", cleaned_resume_id])
             if effective_fork:
                 argv.append("--fork-session")
 
@@ -380,6 +382,9 @@ class ClaudeRunner:
             except subprocess.TimeoutExpired as exc:
                 _terminate_sync_process_group(proc, _DEFAULT_TERMINATE_GRACE_SECONDS)
                 raise RunnerError(f"claude -p timed out after {timeout_seconds}s") from exc
+            except BaseException:
+                _terminate_sync_process_group(proc, _DEFAULT_TERMINATE_GRACE_SECONDS)
+                raise
 
             exit_code = proc.returncode if proc.returncode is not None else -1
             return _parse_claude_output(
@@ -461,11 +466,19 @@ class ClaudeRunner:
             raise ValueError("grace_seconds must be >= 0")
 
         with self._lock:
-            running = [job for job in self._jobs.values() if job.status == "running"]
-            now = time.time()
-            for job in running:
-                job.status = "terminated"
-                if job.finished_at is None:
-                    job.finished_at = now
+            to_stop = [
+                job
+                for job in self._jobs.values()
+                if job.status == "running" or not job.done_event.is_set()
+            ]
+            shutdown_targets = [job for job in to_stop if job.status == "running"]
 
-        self._stop_background_jobs(running, grace_seconds=grace_seconds)
+        self._stop_background_jobs(to_stop, grace_seconds=grace_seconds)
+
+        now = time.time()
+        with self._lock:
+            for job in shutdown_targets:
+                if job.status != "cancelled":
+                    job.status = "terminated"
+                    if job.finished_at is None:
+                        job.finished_at = now

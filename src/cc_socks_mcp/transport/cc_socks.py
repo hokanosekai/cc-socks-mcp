@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -121,9 +122,13 @@ def _write_private_json(path: Path, payload: dict[str, Any]) -> None:
     """Write a JSON object to `path` with strict 0o600 permissions."""
     encoded = (json.dumps(payload) + "\n").encode("utf-8")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+    except BaseException:
+        os.close(fd)
+        raise
     with os.fdopen(fd, "wb") as fh:
         fh.write(encoded)
-    os.chmod(path, 0o600)
 
 
 def _read_ndjson_line(
@@ -174,7 +179,8 @@ def _extract_message_content(frame: dict[str, Any]) -> str:
     return ""
 
 
-def _matches_from_target(msg: PeerMessage, from_target: str) -> bool:
+def matches_from_target(msg: PeerMessage, from_target: str) -> bool:
+    """Return True if `msg` matches a session_id, URI, socket path, or numeric PID string."""
     target = from_target.strip()
     if not target:
         return True
@@ -184,7 +190,7 @@ def _matches_from_target(msg: PeerMessage, from_target: str) -> bool:
         return True
     if msg.from_uri == f"uds:{target}":
         return True
-    if target.isdigit() and msg.from_uri.startswith("uds:"):
+    if target.isascii() and target.isdigit() and msg.from_uri.startswith("uds:"):
         sock_path = msg.from_uri[4:]
         if Path(sock_path).name == f"{target}.sock":
             return True
@@ -682,6 +688,7 @@ class CcSocksTransport:
         from_target: str | None = None,
         since_seq: int = 0,
         clear: bool = False,
+        predicate: Callable[[PeerMessage], bool] | None = None,
     ) -> list[PeerMessage]:
         """Return received inbox messages matching optional filters, optionally clearing them."""
         with self._inbox_cond:
@@ -689,10 +696,11 @@ class CcSocksTransport:
                 msg
                 for msg in self._inbox
                 if msg.seq > since_seq
-                and (from_target is None or _matches_from_target(msg, from_target))
+                and (from_target is None or matches_from_target(msg, from_target))
+                and (predicate is None or predicate(msg))
             ]
             if clear and matched:
-                if from_target is None and since_seq <= 0:
+                if from_target is None and predicate is None and since_seq <= 0:
                     self._inbox.clear()
                 else:
                     matched_seqs = {m.seq for m in matched}
@@ -713,8 +721,10 @@ class CcSocksTransport:
         with self._inbox_cond:
             while True:
                 for msg in self._inbox:
-                    if msg.seq > since_seq and _matches_reply_filter(
-                        msg, from_session_id, from_socket_path
+                    if (
+                        msg.seq > since_seq
+                        and msg.content
+                        and _matches_reply_filter(msg, from_session_id, from_socket_path)
                     ):
                         return msg
                 if self._closed:

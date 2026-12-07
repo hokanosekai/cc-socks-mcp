@@ -35,7 +35,7 @@ Enable Antigravity to act as an orchestrator over local **Claude Code** sessions
 - Bypassing target session permission gates.
 
 ### Anti-Goals (Failure even if it technically works)
-- **Personal data or secrets in the public repo:** No hardcoded `/home/<user>` paths, no personal launcher flags (`--perso`, `--api`) hardcoded in code, no `.key` `peerToken` values ever logged, printed, or returned in tool outputs/errors.
+- **Personal data or secrets in the public repo:** No hardcoded `/home/<user>` paths, no personal launcher flags hardcoded in code, no `.key` `peerToken` values ever logged, printed, or returned in tool outputs/errors.
 - **Clobbering live interactive terminals:** Never run `claude -p --resume <id>` in-place against a session ID currently active in a live terminal.
 - **Orphaned sockets, registry files, or runaway child processes:** Clean teardown on exit (`atexit`, `SIGTERM`, `SIGINT`) must remove the server's own `.sock`/`.json`/`.key` files and terminate any in-flight background `claude -p` process groups.
 - **Silent protocol drift:** Never silently swallow or mis-frame messages if Claude Code bumps `peerProtocol` beyond `1` — detect and fail loudly with diagnostics.
@@ -54,11 +54,11 @@ Enable Antigravity to act as an orchestrator over local **Claude Code** sessions
 
 ## 4. Constraints & Environment Findings
 
-- **Runtime *(builder/author call)*:** Python 3.11+ standard-library-only runtime (machine has Python 3.12.13, `uv`, `gh`). Zero mandatory PyPI runtime dependencies keeps installation instant and avoids third-party MCP SDK churn, matching the user's `plane` MCP server pattern while packaged properly with `pyproject.toml` (`hatchling`), `src/`, `tests/`, and `Makefile` (matching `cc-bridge`). Dev extras: `pytest`, `ruff`.
+- **Runtime *(builder/author call)*:** Python 3.11+ standard-library-only runtime (machine has Python 3.12.13, `uv`, `gh`). Zero mandatory PyPI runtime dependencies keeps installation instant and avoids third-party MCP SDK churn, matching the user's `plane` MCP server pattern while packaged properly with `pyproject.toml` (`setuptools`), `src/`, `tests/`, and `Makefile` (matching `cc-bridge`). Dev extras: `pytest`, `ruff`.
 - **Antigravity terminal sandbox:** `run_command` blocks outbound network and `/opt/claude-code/bin/claude`. Running `cc-socks-mcp` via Antigravity's Language Server (`mcp_config.json`) avoids the sandbox completely.
 - **Local Claude Code environment (configured via env vars, never hardcoded in repo):**
-  - `~/.local/bin/claude` wraps `/usr/bin/claude` and adds `--perso` (`CLAUDE_CONFIG_DIR=~/.claude-perso`) and `--api` (LiteLLM gateway).
-  - `~/.claude-perso/{projects,sessions,history.jsonl}` symlink to `~/.claude/`, so scanning `~/.claude` covers both profiles.
+  - Custom launcher wrappers (e.g. `~/.local/bin/claude`) can add profile flags such as `--work` (`CLAUDE_CONFIG_DIR=~/.claude-work`) or `--gateway` (custom LLM gateway) via `CC_SOCKS_PROFILES`.
+  - When an alternate config dir symlinks `{projects,sessions,history.jsonl}` to `~/.claude/`, scanning `~/.claude` covers all profiles.
   - Observed Claude Code version: `2.1.331`, `peerProtocol: 1`, sockets under `/run/user/1000/cc-socks/<pid>.sock`, session files under `~/.claude/sessions/<pid>.json`, companion keys `<pid>.<sha256(lowercase(messagingSocketPath))>.key`.
 
 ---
@@ -76,7 +76,7 @@ cc-socks-mcp/
 ├── LICENSE                        # MIT
 ├── Makefile                       # test, lint, format, install-antigravity-plugin
 ├── README.md                      # Public docs: overview, install, MCP config, Antigravity plugin, security notes
-├── pyproject.toml                 # hatchling build, console script `cc-socks-mcp`
+├── pyproject.toml                 # setuptools build, console script `cc-socks-mcp`
 ├── docs/
 │   └── superpowers/
 │       └── specs/
@@ -122,7 +122,7 @@ Installs the plugin bundle from `plugins/antigravity/` with a machine-local `mcp
       "command": "~/.local/bin/cc-socks-mcp",
       "env": {
         "CC_SOCKS_CLAUDE_BIN": "~/.local/bin/claude",
-        "CC_SOCKS_PROFILES": "{\"org\":[],\"perso\":[\"--perso\"],\"api\":[\"--api\"]}",
+        "CC_SOCKS_PROFILES": "{\"default\":[],\"work\":[\"--work\"],\"gateway\":[\"--gateway\"]}",
         "CC_SOCKS_PEER_NAME": "antigravity",
         "CC_SOCKS_DEFAULT_PERMISSION_MODE": "acceptEdits"
       }

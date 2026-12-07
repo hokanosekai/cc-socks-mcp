@@ -138,6 +138,8 @@ def test_resolve_live_session_ambiguous_name_raises(tmp_path):
     msg = str(exc_info.value)
     assert str(pid_a) in msg
     assert str(pid_b) in msg
+    assert "sess-a" in msg
+    assert "sess-b" in msg
 
     assert store.resolve_live_session(pid_a).session_id == "sess-a"
     assert store.resolve_live_session(str(pid_b)).session_id == "sess-b"
@@ -521,3 +523,95 @@ def test_read_transcript_streams_without_full_file_materialization(tmp_path, mon
     assert zero_res["total_turns"] == 50
     assert zero_res["truncated"] is True
     assert zero_res["turns"] == []
+
+
+def test_list_saved_sessions_mid_size_file_does_not_split_line_at_32kb(tmp_path):
+    proj_dir = tmp_path / "projects" / "-repo-mid"
+    proj_dir.mkdir(parents=True)
+    mid_path = proj_dir / "sess-mid.jsonl"
+
+    head_line = (
+        json.dumps(
+            {
+                "type": "user",
+                "cwd": "/repo/mid",
+                "gitBranch": "main",
+                "sessionId": "sess-mid",
+                "message": {"role": "user", "content": "start"},
+            }
+        )
+        + "\n"
+    )
+    # Pad so the custom-title record straddles byte offset 32768 (_HEAD_CHUNK_BYTES).
+    filler_payload = "A" * (32768 - len(head_line.encode("utf-8")) - 90)
+    filler_line = (
+        json.dumps(
+            {"type": "assistant", "message": {"role": "assistant", "content": filler_payload}}
+        )
+        + "\n"
+    )
+    prefix_len = len((head_line + filler_line).encode("utf-8"))
+    assert prefix_len < 32768
+
+    boundary_title = (
+        json.dumps(
+            {
+                "type": "custom-title",
+                "customTitle": "Boundary Straddling Title " + ("X" * 120),
+                "sessionId": "sess-mid",
+            }
+        )
+        + "\n"
+    )
+    assert prefix_len + len(boundary_title.encode("utf-8")) > 32768
+
+    tail_padding = (
+        json.dumps({"type": "assistant", "message": {"role": "assistant", "content": "B" * 20000}})
+        + "\n"
+    )
+    content = head_line + filler_line + boundary_title + tail_padding
+    mid_path.write_text(content, encoding="utf-8")
+    size = mid_path.stat().st_size
+    assert 32 * 1024 < size <= 96 * 1024
+
+    store = SessionStore(tmp_path)
+    saved = store.list_saved_sessions()
+    assert len(saved) == 1
+    assert saved[0].custom_title == "Boundary Straddling Title " + ("X" * 120)
+
+
+def test_non_ascii_digits_do_not_crash_and_blank_cwd_filter_matches_all(tmp_path):
+    sessions_dir = tmp_path / "sessions"
+    sessions_dir.mkdir(parents=True)
+
+    # Non-ASCII digit stem ("²".isdigit() is True, int("²") raises ValueError).
+    (sessions_dir / "².json").write_text(
+        json.dumps({"sessionId": "sess-superscript", "name": "sup"}),
+        encoding="utf-8",
+    )
+    _write_session_json(sessions_dir, os.getpid(), "sess-live-1", name="worker", cwd=None)
+
+    proj_dir = tmp_path / "projects" / "-repo-blank"
+    proj_dir.mkdir(parents=True)
+    (proj_dir / "sess-saved-1.jsonl").write_text(
+        json.dumps(
+            {
+                "type": "user",
+                "sessionId": "sess-saved-1",
+                "message": {"role": "user", "content": "hello"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    store = SessionStore(tmp_path)
+    live = store.list_live_sessions(cwd_filter="")
+    assert [s.session_id for s in live] == ["sess-live-1"]
+    assert [s.session_id for s in store.list_live_sessions(cwd_filter="   ")] == ["sess-live-1"]
+
+    saved = store.list_saved_sessions(cwd_filter="")
+    assert [s.session_id for s in saved] == ["sess-saved-1"]
+
+    with pytest.raises(TargetNotFoundError):
+        store.resolve_live_session("²")

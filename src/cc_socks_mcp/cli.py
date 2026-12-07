@@ -47,8 +47,21 @@ def main(argv: list[str] | None = None) -> int:
     atexit.register(server.shutdown)
 
     previous_handlers: dict[signal.Signals, Any] = {}
+    terminating = False
+
+    def _ignore_termination_signals() -> None:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                signal.signal(sig, signal.SIG_IGN)
+            except (OSError, ValueError):
+                pass
 
     def _handle_termination(signum: int, _frame: Any) -> None:
+        nonlocal terminating
+        if terminating:
+            return
+        terminating = True
+        _ignore_termination_signals()
         raise SystemExit(0)
 
     if threading.current_thread() is threading.main_thread():
@@ -68,10 +81,15 @@ def main(argv: list[str] | None = None) -> int:
     except (KeyboardInterrupt, SystemExit):
         return 0
     finally:
-        server.shutdown()
-        atexit.unregister(server.shutdown)
-        for sig, prev in previous_handlers.items():
-            try:
-                signal.signal(sig, prev)
-            except (OSError, ValueError):
-                pass
+        terminating = True
+        if previous_handlers:
+            _ignore_termination_signals()
+        try:
+            server.shutdown()
+        finally:
+            atexit.unregister(server.shutdown)
+            for sig, prev in previous_handlers.items():
+                try:
+                    signal.signal(sig, prev)
+                except (OSError, ValueError):
+                    pass

@@ -636,3 +636,134 @@ def test_send_message_tolerates_shutdown_enotconn_and_epipe_on_fast_close(
         assert b"fast close payload" in b"".join(received_chunks)
 
 
+def test_write_private_json_tightens_preexisting_loose_key_before_write(tmp_path, monkeypatch):
+    from cc_socks_mcp.transport.cc_socks import _write_private_json
+
+    key_path = tmp_path / "existing.key"
+    key_path.write_text("old-data", encoding="utf-8")
+    os.chmod(key_path, 0o644)
+    assert stat.S_IMODE(key_path.stat().st_mode) == 0o644
+
+    events: list[str] = []
+    real_fchmod = os.fchmod
+    real_fdopen = os.fdopen
+
+    def _spy_fchmod(fd: int, mode: int) -> None:
+        events.append(f"fchmod:{oct(mode)}")
+        real_fchmod(fd, mode)
+
+    def _spy_fdopen(fd: int, *args, **kwargs):
+        fh = real_fdopen(fd, *args, **kwargs)
+        mode_before_write = stat.S_IMODE(os.fstat(fd).st_mode)
+        events.append(f"mode_before_write:{oct(mode_before_write)}")
+        return fh
+
+    monkeypatch.setattr(os, "fchmod", _spy_fchmod)
+    monkeypatch.setattr(os, "fdopen", _spy_fdopen)
+
+    _write_private_json(key_path, {"peerToken": "secret-val"})
+
+    assert events == ["fchmod:0o600", "mode_before_write:0o600"]
+    assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
+
+
+def test_wait_for_inbox_reply_skips_empty_content_control_frames(tmp_path):
+    claude_dir = tmp_path / ".claude"
+    with tempfile.TemporaryDirectory(prefix="ccs-") as sock_root:
+        socket_dir = Path(sock_root) / "s"
+        cfg = _make_config(claude_dir, socket_dir, peer_name="listener")
+        transport = CcSocksTransport(cfg, pid=900150)
+
+        try:
+            transport.start()
+            assert transport.socket_path is not None
+            assert transport.key_path is not None
+            token = json.loads(transport.key_path.read_text(encoding="utf-8"))["peerToken"]
+
+            def _send_control_then_reply() -> None:
+                time.sleep(0.03)
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                    conn.connect(str(transport.socket_path))
+                    auth = json.dumps({"type": "auth", "token": token}) + "\n"
+                    idle_frame = (
+                        json.dumps(
+                            {
+                                "msgV": 1,
+                                "type": "notify_idle",
+                                "from": "uds:/tmp/peer.sock",
+                                "session_id": "peer-ctrl-1",
+                            }
+                        )
+                        + "\n"
+                    )
+                    conn.sendall((auth + idle_frame).encode("utf-8"))
+                    conn.recv(4096)
+                    time.sleep(0.05)
+                    reply_frame = (
+                        json.dumps(
+                            {
+                                "msgV": 1,
+                                "type": "user",
+                                "from": "uds:/tmp/peer.sock",
+                                "session_id": "peer-ctrl-1",
+                                "message": {"role": "user", "content": "real reply"},
+                            }
+                        )
+                        + "\n"
+                    )
+                    conn.sendall(reply_frame.encode("utf-8"))
+                    conn.recv(4096)
+
+            sender = threading.Thread(target=_send_control_then_reply, daemon=True)
+            sender.start()
+
+            reply = transport.wait_for_inbox_reply(
+                from_session_id="peer-ctrl-1",
+                from_socket_path="/tmp/peer.sock",
+                since_seq=0,
+                timeout_seconds=2.0,
+            )
+            sender.join(timeout=2.0)
+
+            assert reply is not None
+            assert reply.content == "real reply"
+            assert reply.raw_type == "user"
+        finally:
+            transport.close()
+
+
+def test_read_inbox_predicate_clears_only_matching_messages(tmp_path):
+    claude_dir = tmp_path / ".claude"
+    with tempfile.TemporaryDirectory(prefix="ccs-") as sock_root:
+        socket_dir = Path(sock_root) / "s"
+        receiver = CcSocksTransport(_make_config(claude_dir, socket_dir), pid=900160)
+        sender_a = CcSocksTransport(_make_config(claude_dir, socket_dir), pid=900161)
+        sender_b = CcSocksTransport(_make_config(claude_dir, socket_dir), pid=900162)
+
+        try:
+            receiver.start()
+            sender_a.start()
+            sender_b.start()
+            assert receiver.socket_path is not None
+            target = _make_live_session(
+                pid=900160, session_id=receiver.session_id, socket_path=str(receiver.socket_path)
+            )
+            sender_a.send_message(target, "keep-from-a")
+            sender_b.send_message(target, "clear-from-b")
+
+            deadline = time.monotonic() + 2.0
+            while receiver.latest_seq() < 2 and time.monotonic() < deadline:
+                time.sleep(0.02)
+
+            cleared = receiver.read_inbox(
+                clear=True,
+                predicate=lambda m: "900162.sock" in m.from_uri,
+            )
+            assert [m.content for m in cleared] == ["clear-from-b"]
+
+            remaining = receiver.read_inbox()
+            assert [m.content for m in remaining] == ["keep-from-a"]
+        finally:
+            sender_b.close()
+            sender_a.close()
+            receiver.close()

@@ -6,16 +6,16 @@
 
 **Architecture:** Clean modular Python package under `~/ghq/github.com/hokanosekai/cc-socks-mcp` split into four cohesive cores: env-driven `config.py`, filesystem `sessions.py` (live registry, saved index, transcript reader/offset watcher), isolated `transport/cc_socks.py` (`peerProtocol: 1` Unix socket client + peer listener/inbox + `.key` auth), and `runner.py` (`claude -p` sync/async `JobManager`), exposed over stdio JSON-RPC 2.0 in `mcp_server.py`. A portable Antigravity plugin template lives in `plugins/antigravity/` and installs locally into `~/.gemini/config/plugins/cc-socks/` with machine-local env vars.
 
-**Tech Stack:** Python 3.11+ (stdlib-only runtime: `socket`, `threading`, `subprocess`, `json`, `hashlib`, `pathlib`, `signal`, `atexit`), `hatchling` build backend, `uv`, `pytest` + `ruff` (dev extras & GitHub Actions CI).
+**Tech Stack:** Python 3.11+ (stdlib-only runtime: `socket`, `threading`, `subprocess`, `json`, `hashlib`, `pathlib`, `signal`, `atexit`), `setuptools` build backend, `uv`, `pytest` + `ruff` (dev extras & GitHub Actions CI).
 
 **Spec:** [cc-socks-mcp-design.md](../specs/2026-12-07-cc-socks-mcp-design.md) (also copied to `docs/superpowers/specs/2026-12-07-cc-socks-mcp-design.md` in Task 1).
 
 ## Global Constraints
 
 - Target repo path: `~/ghq/github.com/hokanosekai/cc-socks-mcp` (local git repo ready to push; do NOT run `gh repo create` or `git push`).
-- Local Antigravity plugin path: `~/.gemini/config/plugins/cc-socks/` with `mcpServers` key `cc-socks` and local profiles `{"org":[],"perso":["--perso"],"api":["--api"]}` (no `perso-api`).
+- Local Antigravity plugin path: `~/.gemini/config/plugins/cc-socks/` with `mcpServers` key `cc-socks` and machine-local profiles supplied via `CC_SOCKS_PROFILES` (e.g. `{"default":[],"work":["--work"],"gateway":["--gateway"]}`).
 - Runtime dependencies: Python 3.11+ standard library only (`dependencies = []` in `pyproject.toml`); `pytest` and `ruff` only in `[project.optional-dependencies].dev`.
-- Public repo hygiene: zero hardcoded `/home/<user>` paths, zero hardcoded `--perso`/`--api` flags in `src/`, zero secrets or `.key` `peerToken` values in logs, exceptions, or tool outputs.
+- Public repo hygiene: zero hardcoded `/home/<user>` paths, zero hardcoded personal launcher flags in `src/` or docs, zero secrets or `.key` `peerToken` values in logs, exceptions, or tool outputs.
 - Platform scope: Linux/macOS Unix domain sockets (`AF_UNIX`); clear error on Windows.
 - Default `--permission-mode` for `start_session`: `acceptEdits` (overridable via `CC_SOCKS_DEFAULT_PERMISSION_MODE` and per-call `permission_mode`).
 - Live-session resume guard: `start_session` auto-forks when `resume_session_id` is currently live and `fork_session` is omitted; refuses explicit `fork_session=False` on a live session.
@@ -68,7 +68,7 @@
   - `load_config(env: Mapping[str, str] | None = None) -> Config`.
 
 - [ ] **Step 1: Initialize repository scaffold and copy spec/plan docs**
-  Create `~/ghq/github.com/hokanosekai/cc-socks-mcp` with `git init -b main`, `pyproject.toml` (`name = "cc-socks-mcp"`, `version = "0.1.0"`, `requires-python = ">=3.11"`, `dependencies = []`, `[project.optional-dependencies] dev = ["pytest>=8.0", "ruff>=0.6"]`, `[project.scripts] cc-socks-mcp = "cc_socks_mcp.cli:main"`, `hatchling`), MIT `LICENSE`, `.gitignore`, `Makefile` (`test`, `lint`, `format`, `install-antigravity-plugin`), `.github/workflows/ci.yml` (runs `ruff check` and `pytest` on Python 3.11 & 3.12), and copy the design spec + plan under `docs/superpowers/`.
+  Create `~/ghq/github.com/hokanosekai/cc-socks-mcp` with `git init -b main`, `pyproject.toml` (`name = "cc-socks-mcp"`, `version = "0.1.0"`, `requires-python = ">=3.11"`, `dependencies = []`, `[project.optional-dependencies] dev = ["pytest>=8.0", "ruff>=0.6"]`, `[project.scripts] cc-socks-mcp = "cc_socks_mcp.cli:main"`, `setuptools`), MIT `LICENSE`, `.gitignore`, `Makefile` (`test`, `lint`, `format`, `install-antigravity-plugin`), `.github/workflows/ci.yml` (runs `ruff check` and `pytest` on Python 3.11 & 3.12), and copy the design spec + plan under `docs/superpowers/`.
 
 - [ ] **Step 2: Write the failing config tests in `tests/test_config.py`**
 ```python
@@ -88,15 +88,15 @@ def test_load_config_profiles_and_overrides(tmp_path):
         "HOME": str(tmp_path),
         "CC_SOCKS_CLAUDE_DIR": str(tmp_path / "custom"),
         "CC_SOCKS_CLAUDE_BIN": "/opt/bin/claude",
-        "CC_SOCKS_PROFILES": '{"org": [], "perso": ["--perso"]}',
-        "CC_SOCKS_DEFAULT_PROFILE": "perso",
+        "CC_SOCKS_PROFILES": '{"default": [], "work": ["--work"]}',
+        "CC_SOCKS_DEFAULT_PROFILE": "work",
         "CC_SOCKS_PEER_NAME": "antigravity",
         "CC_SOCKS_REGISTER_PEER": "false",
         "CC_SOCKS_DEFAULT_PERMISSION_MODE": "plan",
     })
     assert cfg.claude_dir == tmp_path / "custom"
-    assert cfg.profiles == {"org": (), "perso": ("--perso",)}
-    assert cfg.default_profile == "perso"
+    assert cfg.profiles == {"default": (), "work": ("--work",)}
+    assert cfg.default_profile == "work"
     assert cfg.register_peer is False
     assert cfg.default_permission_mode == "plan"
 
@@ -373,8 +373,7 @@ def test_stdio_end_to_end_roundtrip_and_clean_shutdown(tmp_path):
 
 - [ ] **Step 2: Author public `README.md` and audit public-repo hygiene**
   Document features, `peerProtocol: 1` caveat, installation (`uvx --from git+https://github.com/hokanosekai/cc-socks-mcp cc-socks-mcp`, `uv tool install`, editable install), generic MCP config, Antigravity plugin installation, environment variables, and security notes.
-  Run hygiene grep: `grep -rnE "hoka|--perso|--api|peerToken.*=|claude-perso" src/ plugins/ README.md pyproject.toml`
-  Expected: zero matches for personal paths/flags or hardcoded tokens (only `github.com/hokanosekai/cc-socks-mcp` in repo URLs).
+  Run hygiene grep across `src/`, `plugins/`, `docs/`, `README.md`, and `pyproject.toml` to verify zero hardcoded `/home/<user>` paths, personal launcher flags, or hardcoded tokens (only `github.com/hokanosekai/cc-socks-mcp` in repo URLs).
 
 - [ ] **Step 3: Commit repo changes**
   `git add plugins/ README.md && git commit -m "docs: add Antigravity plugin bundle and public README"`
@@ -383,7 +382,7 @@ def test_stdio_end_to_end_roundtrip_and_clean_shutdown(tmp_path):
   - Install editable tool: `uv tool install --editable ~/ghq/github.com/hokanosekai/cc-socks-mcp` (verify `~/.local/bin/cc-socks-mcp` responds cleanly to an `initialize` JSON-RPC line with zero stray stdout).
   - Copy `plugins/antigravity/{plugin.json,README.md,assets,rules,skills}` into `~/.gemini/config/plugins/cc-socks/` and write machine-local `~/.gemini/config/plugins/cc-socks/mcp_config.json` with:
     - `command`: `~/.local/bin/cc-socks-mcp`
-    - `env`: `CC_SOCKS_CLAUDE_BIN="~/.local/bin/claude"`, `CC_SOCKS_PROFILES='{"org":[],"perso":["--perso"],"api":["--api"]}'`, `CC_SOCKS_PEER_NAME="antigravity"`, `CC_SOCKS_DEFAULT_PERMISSION_MODE="acceptEdits"`.
+    - `env`: `CC_SOCKS_CLAUDE_BIN="~/.local/bin/claude"`, `CC_SOCKS_PROFILES='{"default":[],"work":["--work"],"gateway":["--gateway"]}'`, `CC_SOCKS_PEER_NAME="antigravity"`, `CC_SOCKS_DEFAULT_PERMISSION_MODE="acceptEdits"`.
 
 - [ ] **Step 5: Verify end-to-end (tests, lint, live session discovery, and Antigravity plugin inventory)**
   - Run full test suite & lint: `cd ~/ghq/github.com/hokanosekai/cc-socks-mcp && uv run --extra dev pytest -v && uv run --extra dev ruff check src tests`

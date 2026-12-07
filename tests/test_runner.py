@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import signal
 import sys
 import time
 from pathlib import Path
@@ -406,11 +405,14 @@ print("bad", file=sys.stderr)
 sys.exit(3)
 """,
     )
+    ready_file = tmp_path / "stubborn.ready"
     stubborn_bin = _write_fake_claude(
         tmp_path / "stubborn_claude",
-        """
+        f"""
 import signal, time
+from pathlib import Path
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
+Path({str(ready_file)!r}).write_text("ready", encoding="utf-8")
 time.sleep(60)
 """,
     )
@@ -433,10 +435,169 @@ time.sleep(60)
     )
     started = stubborn_runner.start_session(prompt="stubborn", cwd=str(workdir), background=True)
     pid = started["pid"]
-    # Give the child a moment to install SIG_IGN before shutdown sends SIGTERM.
-    time.sleep(0.1)
+    deadline = time.monotonic() + 2.0
+    while not ready_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert ready_file.exists()
     stubborn_runner.shutdown(grace_seconds=0.15)
     assert _wait_until_dead(pid)
     assert stubborn_runner.get_job(started["job_id"])["status"] == "terminated"
-    # Verify signal module was cleanly usable in test file.
-    assert signal.SIGKILL > 0
+
+
+def test_start_session_sync_terminates_process_group_on_base_exception(tmp_path, monkeypatch):
+    pid_file = tmp_path / "sync_grandchild.pid"
+    fake_bin = _write_fake_claude(
+        tmp_path / "fake_claude",
+        f"""
+import subprocess, sys, time
+from pathlib import Path
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+Path({str(pid_file)!r}).write_text(str(child.pid), encoding="utf-8")
+time.sleep(60)
+""",
+    )
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    cfg = _make_config(tmp_path, fake_bin)
+    runner = ClaudeRunner(cfg, SessionStore(cfg.claude_dir))
+
+    spawned_pids: list[int] = []
+    orig_spawn = runner._spawn
+
+    def _wrapped_spawn(argv: list[str], cwd: str):
+        proc = orig_spawn(argv, cwd)
+        spawned_pids.append(proc.pid)
+        orig_communicate = proc.communicate
+        raised = False
+
+        def _interrupt_communicate(*args, **kwargs):
+            nonlocal raised
+            if not raised:
+                raised = True
+                deadline = time.monotonic() + 2.0
+                while not pid_file.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                if pid_file.exists():
+                    raise SystemExit(0)
+            return orig_communicate(*args, **kwargs)
+
+        monkeypatch.setattr(proc, "communicate", _interrupt_communicate)
+        return proc
+
+    monkeypatch.setattr(runner, "_spawn", _wrapped_spawn)
+
+    with pytest.raises(SystemExit):
+        runner.start_session(prompt="interrupted", cwd=str(workdir), timeout_seconds=10)
+
+    assert spawned_pids
+    assert pid_file.exists()
+    grandchild_pid = int(pid_file.read_text(encoding="utf-8"))
+    assert _wait_until_dead(spawned_pids[0])
+    assert _wait_until_dead(grandchild_pid)
+
+
+def test_shutdown_interrupted_retries_and_transitions_status_after_stop(tmp_path, monkeypatch):
+    fake_bin = _write_fake_claude(
+        tmp_path / "fake_claude",
+        """
+import time
+time.sleep(60)
+""",
+    )
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    cfg = _make_config(tmp_path, fake_bin)
+    runner = ClaudeRunner(cfg, SessionStore(cfg.claude_dir))
+
+    started = runner.start_session(prompt="retry shutdown", cwd=str(workdir), background=True)
+    job_id = started["job_id"]
+    pid = started["pid"]
+
+    orig_stop = runner._stop_background_jobs
+    calls = 0
+
+    def _flaky_stop(jobs, grace_seconds):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("interrupted mid-shutdown")
+        return orig_stop(jobs, grace_seconds=grace_seconds)
+
+    monkeypatch.setattr(runner, "_stop_background_jobs", _flaky_stop)
+
+    with pytest.raises(RuntimeError, match="interrupted mid-shutdown"):
+        runner.shutdown(grace_seconds=0.3)
+
+    assert runner.get_job(job_id)["status"] == "running"
+    assert _is_pid_alive(pid)
+
+    runner.shutdown(grace_seconds=0.3)
+    assert _wait_until_dead(pid)
+    assert runner.get_job(job_id)["status"] == "terminated"
+
+
+def test_start_session_resume_session_id_whitespace_triggers_live_guard(tmp_path):
+    argv_log = tmp_path / "argv.json"
+    fake_bin = _write_fake_claude(
+        tmp_path / "fake_claude",
+        f"""
+import json, sys
+from pathlib import Path
+Path({str(argv_log)!r}).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
+print(json.dumps({{"session_id": "forked-ws", "result": "ok", "is_error": False}}))
+""",
+    )
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    cfg = _make_config(tmp_path, fake_bin)
+    _register_live_session(cfg.claude_dir, pid=os.getpid(), session_id="live-ws-1")
+    runner = ClaudeRunner(cfg, SessionStore(cfg.claude_dir))
+
+    with pytest.raises(LiveSessionResumeError, match="live-ws-1"):
+        runner.start_session(
+            prompt="try non-fork",
+            cwd=str(workdir),
+            resume_session_id="  live-ws-1  ",
+            fork_session=False,
+        )
+
+    res = runner.start_session(
+        prompt="auto fork padded",
+        cwd=str(workdir),
+        resume_session_id="  live-ws-1  ",
+    )
+    assert res["auto_forked"] is True
+    argv = json.loads(argv_log.read_text(encoding="utf-8"))
+    assert "--resume" in argv
+    assert argv[argv.index("--resume") + 1] == "live-ws-1"
+    assert "--fork-session" in argv
+
+
+def test_nonzero_exit_code_forces_is_error_even_when_json_says_false(tmp_path):
+    fake_bin = _write_fake_claude(
+        tmp_path / "fake_claude",
+        """
+import json, sys
+print(json.dumps({"session_id": "s-err", "result": "partial", "is_error": False}))
+sys.exit(2)
+""",
+    )
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    cfg = _make_config(tmp_path, fake_bin)
+    runner = ClaudeRunner(cfg, SessionStore(cfg.claude_dir))
+
+    sync_res = runner.start_session(prompt="fail with json", cwd=str(workdir))
+    assert sync_res["exit_code"] == 2
+    assert sync_res["is_error"] is True
+
+    try:
+        bg_started = runner.start_session(
+            prompt="fail bg with json", cwd=str(workdir), background=True
+        )
+        bg_done = runner.get_job(bg_started["job_id"], wait_seconds=3.0)
+        assert bg_done["status"] == "failed"
+        assert bg_done["exit_code"] == 2
+        assert bg_done["is_error"] is True
+    finally:
+        runner.shutdown(grace_seconds=0.2)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -23,6 +24,7 @@ from cc_socks_mcp.transport.cc_socks import (
     PeerMessage,
     PeerTransportError,
     UnsupportedProtocolError,
+    matches_from_target,
 )
 
 SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = (
@@ -182,7 +184,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "from_target": {
-                    "type": "string",
+                    "oneOf": [
+                        {"type": "string"},
+                        {"type": "integer"},
+                    ],
                     "description": (
                         "Optional sender filter (live session name/PID/session_id, socket path, "
                         "or substring)."
@@ -427,7 +432,19 @@ def _optional_float(args: dict[str, Any], key: str, default: float) -> float:
         return default
     if isinstance(val, bool) or not isinstance(val, (int, float)):
         raise ValueError(f"{key} must be a number")
-    return float(val)
+    out = float(val)
+    if not math.isfinite(out):
+        raise ValueError(f"{key} must be a finite number")
+    return out
+
+
+def _optional_target(args: dict[str, Any], key: str) -> str | int | None:
+    val = args.get(key)
+    if val is None:
+        return None
+    if isinstance(val, bool) or not isinstance(val, (str, int)):
+        raise ValueError(f"{key} must be a string or integer")
+    return val
 
 
 def _require_target(args: dict[str, Any], key: str = "target") -> str | int:
@@ -715,15 +732,12 @@ class CcSocksMcpServer:
             candidates.append(live.messaging_socket_path)
         candidates.append(str(live.pid))
 
-        by_seq: dict[int, PeerMessage] = {}
-        for target_key in candidates:
-            for msg in self.transport.read_inbox(
-                from_target=target_key,
-                since_seq=since_seq,
-                clear=clear,
-            ):
-                by_seq[msg.seq] = msg
-        return [by_seq[seq] for seq in sorted(by_seq)]
+        return self.transport.read_inbox(
+            from_target=None,
+            since_seq=since_seq,
+            clear=clear,
+            predicate=lambda msg: any(matches_from_target(msg, key) for key in candidates),
+        )
 
     def _read_inbox_by_substring(
         self,
@@ -733,31 +747,23 @@ class CcSocksMcpServer:
         clear: bool,
     ) -> list[PeerMessage]:
         needle = needle_raw.strip().lower()
-        all_msgs = self.transport.read_inbox(from_target=None, since_seq=since_seq, clear=False)
-        matched = [
-            msg
-            for msg in all_msgs
-            if needle in (msg.session_id or "").lower() or needle in msg.from_uri.lower()
-        ]
-        if clear and matched:
-            clear_keys: set[str] = set()
-            for msg in matched:
-                if msg.session_id and needle in msg.session_id.lower():
-                    clear_keys.add(msg.session_id)
-                if msg.from_uri and needle in msg.from_uri.lower():
-                    clear_keys.add(msg.from_uri)
-            for key in clear_keys:
-                self.transport.read_inbox(from_target=key, since_seq=since_seq, clear=True)
-        return matched
+        return self.transport.read_inbox(
+            from_target=None,
+            since_seq=since_seq,
+            clear=clear,
+            predicate=lambda msg: (
+                needle in (msg.session_id or "").lower() or needle in msg.from_uri.lower()
+            ),
+        )
 
     def _tool_read_inbox(self, args: dict[str, Any]) -> dict[str, Any]:
-        from_target = _optional_str(args, "from_target")
+        from_target = _optional_target(args, "from_target")
         since_seq = _optional_int(args, "since_seq", 0)
         if since_seq < 0:
             raise ValueError("since_seq must be >= 0")
         clear = _optional_bool(args, "clear", False)
 
-        if from_target is None or not from_target.strip():
+        if from_target is None or (isinstance(from_target, str) and not from_target.strip()):
             messages = self.transport.read_inbox(
                 from_target=None,
                 since_seq=since_seq,
@@ -772,6 +778,12 @@ class CcSocksMcpServer:
             if live is not None:
                 messages = self._read_inbox_for_live_session(
                     live,
+                    since_seq=since_seq,
+                    clear=clear,
+                )
+            elif isinstance(from_target, int):
+                messages = self.transport.read_inbox(
+                    from_target=str(from_target),
                     since_seq=since_seq,
                     clear=clear,
                 )
@@ -856,7 +868,10 @@ class CcSocksMcpServer:
                     resp = self.handle_request(msg)
 
                 if resp is not None:
-                    stdout.write(json.dumps(resp, separators=(",", ":")) + "\n")
-                    stdout.flush()
+                    try:
+                        stdout.write(json.dumps(resp, separators=(",", ":")) + "\n")
+                        stdout.flush()
+                    except BrokenPipeError:
+                        break
         finally:
             self.shutdown()

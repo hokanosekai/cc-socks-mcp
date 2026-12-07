@@ -842,3 +842,327 @@ def test_cli_subprocess_stdio_and_sigterm_cleanup(tmp_path: Path) -> None:
                 proc.stdout.close()
             if proc.stderr:
                 proc.stderr.close()
+
+
+def test_read_inbox_accepts_integer_pid_and_rejects_bool(tmp_path: Path) -> None:
+    claude_dir = tmp_path / ".claude"
+    with tempfile.TemporaryDirectory(prefix="ccs-") as sock_root, _live_dummy_process() as peer_pid:
+        socket_dir = Path(sock_root) / "s"
+        server_cfg = _make_config(claude_dir, socket_dir, peer_name="inbox-pid-server")
+        peer_cfg = _make_config(claude_dir, socket_dir, peer_name="pid-peer")
+
+        server = CcSocksMcpServer(server_cfg)
+        peer = CcSocksTransport(peer_cfg, pid=peer_pid)
+        try:
+            list_resp = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            assert list_resp is not None
+            read_inbox_tool = next(
+                t for t in list_resp["result"]["tools"] if t["name"] == "read_inbox"
+            )
+            from_target_schema = read_inbox_tool["inputSchema"]["properties"]["from_target"]
+            assert from_target_schema["oneOf"] == [{"type": "string"}, {"type": "integer"}]
+
+            server.transport.start()
+            peer.start()
+            assert server.transport.socket_path is not None
+
+            server_live = LiveSession(
+                pid=server.transport.pid,
+                session_id=server.transport.session_id,
+                name=server_cfg.peer_name,
+                cwd=str(tmp_path),
+                status="idle",
+                version="0.1.0",
+                peer_protocol=1,
+                messaging_socket_path=str(server.transport.socket_path),
+                started_at=0,
+                updated_at=0,
+                kind="external",
+                alive=True,
+                socket_exists=True,
+            )
+            peer.send_message(server_live, "hello from int pid")
+
+            deadline = time.monotonic() + 2.0
+            while server.transport.latest_seq() < 1 and time.monotonic() < deadline:
+                time.sleep(0.02)
+
+            # Live lookup by integer PID
+            by_pid, is_error = _call_tool(server, "read_inbox", {"from_target": peer_pid})
+            assert not is_error
+            assert by_pid["count"] == 1
+            assert by_pid["messages"][0]["content"] == "hello from int pid"
+
+            # Close peer so it is no longer live; integer PID fallback still matches socket path
+            peer.close()
+            after_close, is_error = _call_tool(
+                server, "read_inbox", {"from_target": peer_pid, "clear": True}
+            )
+            assert not is_error
+            assert after_close["count"] == 1
+            assert after_close["messages"][0]["content"] == "hello from int pid"
+
+            # Bool is rejected
+            bool_err, is_error = _call_tool(server, "read_inbox", {"from_target": True})
+            assert is_error is True
+            assert bool_err["error_type"] == "ValueError"
+        finally:
+            peer.close()
+            server.shutdown()
+
+
+def test_read_inbox_substring_clear_is_atomic_single_call(tmp_path: Path) -> None:
+    claude_dir = tmp_path / ".claude"
+    with tempfile.TemporaryDirectory(prefix="ccs-") as sock_root, _live_dummy_process() as peer_pid:
+        socket_dir = Path(sock_root) / "s"
+        server_cfg = _make_config(claude_dir, socket_dir, peer_name="atomic-server")
+        peer_cfg = _make_config(claude_dir, socket_dir, peer_name="atomic-peer")
+
+        server = CcSocksMcpServer(server_cfg)
+        peer = CcSocksTransport(peer_cfg, pid=peer_pid)
+        try:
+            server.transport.start()
+            peer.start()
+            assert server.transport.socket_path is not None
+            server_live = LiveSession(
+                pid=server.transport.pid,
+                session_id=server.transport.session_id,
+                name=server_cfg.peer_name,
+                cwd=str(tmp_path),
+                status="idle",
+                version="0.1.0",
+                peer_protocol=1,
+                messaging_socket_path=str(server.transport.socket_path),
+                started_at=0,
+                updated_at=0,
+                kind="external",
+                alive=True,
+                socket_exists=True,
+            )
+            peer.send_message(server_live, "msg-1")
+            deadline = time.monotonic() + 2.0
+            while server.transport.latest_seq() < 1 and time.monotonic() < deadline:
+                time.sleep(0.02)
+
+            # Close peer so read_inbox uses _read_inbox_by_substring.
+            peer.close()
+
+            orig_read_inbox = server.transport.read_inbox
+            call_count = 0
+
+            def _counting_read_inbox(*args: Any, **kwargs: Any):
+                nonlocal call_count
+                call_count += 1
+                result = orig_read_inbox(*args, **kwargs)
+                # Simulate a concurrent message arriving right after the atomic read.
+                with server.transport._inbox_cond:
+                    server.transport._seq += 1
+                    from cc_socks_mcp.transport.cc_socks import PeerMessage
+
+                    server.transport._inbox.append(
+                        PeerMessage(
+                            seq=server.transport._seq,
+                            msg_id="concurrent-msg",
+                            from_uri=f"uds:{socket_dir / f'{peer_pid}.sock'}",
+                            session_id=peer.session_id,
+                            content="arrived-concurrently",
+                            received_at=time.time(),
+                            raw_type="user",
+                        )
+                    )
+                return result
+
+            server.transport.read_inbox = _counting_read_inbox  # type: ignore[method-assign]
+
+            cleared, is_error = _call_tool(
+                server,
+                "read_inbox",
+                {"from_target": f"{peer_pid}.sock", "clear": True},
+            )
+            assert not is_error
+            assert call_count == 1
+            assert [m["content"] for m in cleared["messages"]] == ["msg-1"]
+
+            # The concurrent message must still be present in the inbox!
+            remaining = orig_read_inbox()
+            assert [m.content for m in remaining] == ["arrived-concurrently"]
+        finally:
+            peer.close()
+            server.shutdown()
+
+
+def test_optional_float_rejects_non_finite_values(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path / ".claude", tmp_path / "socks", register_peer=False)
+    server = CcSocksMcpServer(cfg)
+    try:
+        for bad_val in (float("nan"), float("inf"), float("-inf")):
+            err, is_error = _call_tool(
+                server,
+                "send_to_live_session",
+                {
+                    "target": "any",
+                    "message": "hi",
+                    "wait_for_reply": True,
+                    "timeout_seconds": bad_val,
+                },
+            )
+            assert is_error is True
+            assert err["error_type"] == "ValueError"
+            assert "finite" in err["error"]
+
+            job_err, job_is_error = _call_tool(
+                server,
+                "get_job",
+                {"job_id": "any", "wait_seconds": bad_val},
+            )
+            assert job_is_error is True
+            assert job_err["error_type"] == "ValueError"
+            assert "finite" in job_err["error"]
+    finally:
+        server.shutdown()
+
+
+def test_serve_stdio_handles_broken_pipe_cleanly_and_shuts_down(tmp_path: Path) -> None:
+    claude_dir = tmp_path / ".claude"
+    with tempfile.TemporaryDirectory(prefix="ccs-") as sock_root:
+        socket_dir = Path(sock_root) / "s"
+        cfg = _make_config(claude_dir, socket_dir, peer_name="broken-pipe-server")
+        server = CcSocksMcpServer(cfg)
+
+        class _BrokenPipeStdout(io.StringIO):
+            def write(self, s: str) -> int:
+                raise BrokenPipeError("client disconnected")
+
+        captured_paths: list[Path] = []
+        orig_start = server.transport.start
+
+        def _tracking_start() -> None:
+            orig_start()
+            for p in (
+                server.transport.socket_path,
+                server.transport.key_path,
+                server.transport.session_file_path,
+            ):
+                assert p is not None and p.exists()
+                captured_paths.append(p)
+
+        server.transport.start = _tracking_start  # type: ignore[method-assign]
+
+        stdin = io.StringIO(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}) + "\n")
+        server.serve_stdio(stdin, _BrokenPipeStdout())
+
+        assert len(captured_paths) == 3
+        for path in captured_paths:
+            assert not path.exists()
+
+
+def test_cli_subprocess_ignores_reentrant_sigterm_during_shutdown(tmp_path: Path) -> None:
+    claude_dir = tmp_path / ".claude"
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    ready_file = tmp_path / "bg.ready"
+    slow_term_claude = _write_fake_claude(
+        tmp_path / "slow_term_claude",
+        f"""
+import signal, sys, time
+from pathlib import Path
+def _slow_exit(signum, frame):
+    time.sleep(0.25)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, _slow_exit)
+Path({str(ready_file)!r}).write_text("ready", encoding="utf-8")
+time.sleep(60)
+""",
+    )
+    with tempfile.TemporaryDirectory(prefix="ccs-") as sock_root:
+        socket_dir = Path(sock_root) / "s"
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+        env["CC_SOCKS_CLAUDE_DIR"] = str(claude_dir)
+        env["CC_SOCKS_SOCKET_DIR"] = str(socket_dir)
+        env["CC_SOCKS_CLAUDE_BIN"] = str(slow_term_claude)
+        env["CC_SOCKS_PEER_NAME"] = "reentrant-sigterm-peer"
+        env["CC_SOCKS_REGISTER_PEER"] = "true"
+
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "cc_socks_mcp"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        bg_pid: int | None = None
+        try:
+            assert proc.stdin is not None and proc.stdout is not None
+            proc.stdin.write(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "start_session",
+                            "arguments": {
+                                "prompt": "slow shutdown",
+                                "cwd": str(workdir),
+                                "background": True,
+                            },
+                        },
+                    }
+                )
+                + "\n"
+            )
+            proc.stdin.flush()
+
+            resp = json.loads(proc.stdout.readline())
+            payload = json.loads(resp["result"]["content"][0]["text"])
+            bg_pid = payload["pid"]
+
+            deadline = time.monotonic() + 2.0
+            while not ready_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert ready_file.exists()
+
+            sock_file = socket_dir / f"{proc.pid}.sock"
+            session_file = claude_dir / "sessions" / f"{proc.pid}.json"
+            assert sock_file.exists()
+            assert session_file.exists()
+
+            # Deliver two rapid SIGTERMs; second must not abort shutdown mid-grace-period.
+            proc.send_signal(signal.SIGTERM)
+            time.sleep(0.05)
+            proc.send_signal(signal.SIGTERM)
+
+            exit_code = proc.wait(timeout=5.0)
+            assert exit_code == 0
+            assert not sock_file.exists()
+            assert not session_file.exists()
+            assert list((claude_dir / "sessions").glob(f"{proc.pid}.*.key")) == []
+
+            # Background child must be dead too.
+            dead = False
+            check_deadline = time.monotonic() + 2.0
+            while time.monotonic() < check_deadline:
+                try:
+                    os.kill(bg_pid, 0)
+                except ProcessLookupError:
+                    dead = True
+                    break
+                time.sleep(0.02)
+            assert dead
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=3.0)
+            if bg_pid is not None:
+                try:
+                    os.killpg(bg_pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if proc.stdin:
+                proc.stdin.close()
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()

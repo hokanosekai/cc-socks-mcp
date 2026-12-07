@@ -148,12 +148,12 @@ def _socket_exists(socket_path: str | None) -> bool:
 
 
 def _matches_cwd(cwd: str | None, cwd_filter: str | None) -> bool:
-    if cwd_filter is None:
+    if cwd_filter is None or not cwd_filter.strip():
         return True
     if not cwd:
         return False
     norm_cwd = Path(os.path.normpath(os.path.expanduser(cwd)))
-    norm_filter = Path(os.path.normpath(os.path.expanduser(cwd_filter)))
+    norm_filter = Path(os.path.normpath(os.path.expanduser(cwd_filter.strip())))
     return norm_cwd == norm_filter or norm_cwd.is_relative_to(norm_filter)
 
 
@@ -253,9 +253,11 @@ def _scan_saved_session_metadata(path: Path, size_bytes: int) -> dict[str, str |
     fallback_user_prompt: str | None = None
 
     with path.open("rb") as fh:
-        chunks: list[bytes] = [fh.read(_HEAD_CHUNK_BYTES)]
-        if size_bytes > _HEAD_CHUNK_BYTES:
-            tail_start = max(_HEAD_CHUNK_BYTES, size_bytes - _TAIL_CHUNK_BYTES)
+        if size_bytes <= _HEAD_CHUNK_BYTES + _TAIL_CHUNK_BYTES:
+            chunks: list[bytes] = [fh.read()]
+        else:
+            chunks = [fh.read(_HEAD_CHUNK_BYTES)]
+            tail_start = size_bytes - _TAIL_CHUNK_BYTES
             fh.seek(tail_start - 1)
             prev_byte = fh.read(1)
             tail_bytes = fh.read(_TAIL_CHUNK_BYTES)
@@ -334,7 +336,7 @@ class SessionStore:
                 continue
 
             pid = _optional_int(data.get("pid"))
-            if pid is None and path.stem.isdigit():
+            if pid is None and path.stem.isascii() and path.stem.isdigit():
                 pid = int(path.stem)
             if pid is None:
                 continue
@@ -391,7 +393,7 @@ class SessionStore:
             stripped = target.strip()
             if not stripped:
                 raise TargetNotFoundError(f"No live session found matching {target!r}")
-            if stripped.isdigit():
+            if stripped.isascii() and stripped.isdigit():
                 pid_val = int(stripped)
                 matches = [s for s in sessions if s.pid == pid_val]
             if not matches:
@@ -402,9 +404,9 @@ class SessionStore:
         if not matches:
             raise TargetNotFoundError(f"No live session found matching {target!r}")
         if len(matches) > 1:
-            pids = ", ".join(str(m.pid) for m in matches)
+            details = ", ".join(f"{m.pid} (session_id={m.session_id})" for m in matches)
             raise AmbiguousTargetError(
-                f"Ambiguous live session target {target!r}: matches PIDs {pids}"
+                f"Ambiguous live session target {target!r}: matches {details}"
             )
         return matches[0]
 
