@@ -290,6 +290,9 @@ class CcSocksTransport:
         self._inbox_cond = threading.Condition()
         self._inbox: deque[PeerMessage] = deque(maxlen=_INBOX_MAXLEN)
         self._seq: int = 0
+        self._listeners_lock = threading.Lock()
+        self._inbox_listeners: dict[int, Callable[[PeerMessage], None]] = {}
+        self._next_listener_id: int = 0
 
     @property
     def socket_path(self) -> Path | None:
@@ -579,6 +582,13 @@ class CcSocksTransport:
                     )
                     self._inbox.append(msg)
                     self._inbox_cond.notify_all()
+                with self._listeners_lock:
+                    listeners = list(self._inbox_listeners.values())
+                for listener in listeners:
+                    try:
+                        listener(msg)
+                    except Exception:
+                        pass
                 # Match Claude Code's peer server: emit no response bytes on
                 # success and close cleanly once the client half-closes (EOF).
                 # Writing bytes on success stalls Node/Bun clients that wait
@@ -768,6 +778,46 @@ class CcSocksTransport:
                     self._inbox.clear()
                     self._inbox.extend(remaining)
             return matched
+
+    def add_inbox_listener(
+        self,
+        listener: Callable[[PeerMessage], None],
+    ) -> Callable[[], None]:
+        """Register a callback invoked on each inbound peer message; returns unsubscribe."""
+        with self._listeners_lock:
+            self._next_listener_id += 1
+            listener_id = self._next_listener_id
+            self._inbox_listeners[listener_id] = listener
+
+        def _unsubscribe() -> None:
+            with self._listeners_lock:
+                self._inbox_listeners.pop(listener_id, None)
+
+        return _unsubscribe
+
+    def wait_for_any_inbox_message(
+        self,
+        *,
+        since_seq: int = 0,
+        from_target: str | None = None,
+        timeout_seconds: float = 300.0,
+    ) -> PeerMessage | None:
+        """Block until any message with `seq > since_seq` arrives (or timeout / closed)."""
+        deadline = time.monotonic() + max(0.0, timeout_seconds)
+        with self._inbox_cond:
+            effective_since = self._seq if since_seq < 0 else since_seq
+            while True:
+                for msg in self._inbox:
+                    if msg.seq > effective_since and (
+                        from_target is None or matches_from_target(msg, from_target)
+                    ):
+                        return msg
+                if self._closed:
+                    return None
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._inbox_cond.wait(timeout=remaining)
 
     def wait_for_inbox_reply(
         self,

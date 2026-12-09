@@ -20,7 +20,7 @@ from cc_socks_mcp.mcp_server import CcSocksMcpServer
 from cc_socks_mcp.sessions import LiveSession
 from cc_socks_mcp.transport import CcSocksTransport
 
-EXPECTED_TOOLS = {
+EXPECTED_MODEL_TOOLS = {
     "list_live_sessions",
     "list_saved_sessions",
     "read_session_transcript",
@@ -30,7 +30,16 @@ EXPECTED_TOOLS = {
     "list_jobs",
     "get_job",
     "cancel_job",
+    "open_cc_socks_panel",
 }
+
+EXPECTED_APP_TOOLS = {
+    "app_get_state",
+    "app_send_message",
+    "app_clear_inbox",
+}
+
+EXPECTED_TOOLS = EXPECTED_MODEL_TOOLS | EXPECTED_APP_TOOLS
 
 
 def _make_config(
@@ -115,7 +124,7 @@ def _update_session_status(session_file: Path, status: str) -> None:
     session_file.write_text(json.dumps(data) + "\n", encoding="utf-8")
 
 
-def test_initialize_and_tools_list_exposes_all_nine_tools(tmp_path: Path) -> None:
+def test_initialize_and_tools_list_exposes_all_tools(tmp_path: Path) -> None:
     claude_dir = tmp_path / ".claude"
     cfg = _make_config(claude_dir, tmp_path / "socks", register_peer=False)
     server = CcSocksMcpServer(cfg)
@@ -167,12 +176,14 @@ def test_initialize_and_tools_list_exposes_all_nine_tools(tmp_path: Path) -> Non
         assert list_resp is not None
         tools = list_resp["result"]["tools"]
         names = {tool["name"] for tool in tools}
-        assert len(tools) == 9
+        assert len(tools) == 13
         assert names == EXPECTED_TOOLS
         for tool in tools:
             assert isinstance(tool["description"], str) and tool["description"]
             assert tool["inputSchema"]["type"] == "object"
             assert isinstance(tool["inputSchema"]["properties"], dict)
+            if tool["name"] in EXPECTED_APP_TOOLS:
+                assert tool["_meta"]["ui"]["visibility"] == ["app"]
     finally:
         server.shutdown()
 

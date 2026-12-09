@@ -1,0 +1,1168 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Claude Sessions</title>
+  <!--__CC_SOCKS_BOOTSTRAP__-->
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg-primary: var(--color-background-primary, #111318);
+      --bg-secondary: var(--color-background-secondary, #1a1d24);
+      --bg-tertiary: var(--color-background-tertiary, #232732);
+      --bg-info: var(--color-background-info, rgba(59, 130, 246, 0.14));
+      --bg-success: var(--color-background-success, rgba(34, 197, 94, 0.14));
+      --bg-warning: var(--color-background-warning, rgba(245, 158, 11, 0.14));
+      --bg-danger: var(--color-background-danger, rgba(239, 68, 68, 0.14));
+      --text-primary: var(--color-text-primary, #e6e9ef);
+      --text-secondary: var(--color-text-secondary, #a2aab8);
+      --text-tertiary: var(--color-text-tertiary, #778091);
+      --text-info: var(--color-text-info, #60a5fa);
+      --text-success: var(--color-text-success, #4ade80);
+      --text-warning: var(--color-text-warning, #fbbf24);
+      --text-danger: var(--color-text-danger, #f87171);
+      --border-primary: var(--color-border-primary, rgba(255, 255, 255, 0.12));
+      --border-secondary: var(--color-border-secondary, rgba(255, 255, 255, 0.07));
+      --ring-primary: var(--color-ring-primary, #60a5fa);
+      --font-body: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    html[data-theme="light"] {
+      --bg-primary: var(--color-background-primary, #ffffff);
+      --bg-secondary: var(--color-background-secondary, #f5f7fa);
+      --bg-tertiary: var(--color-background-tertiary, #eaeef4);
+      --bg-info: var(--color-background-info, rgba(37, 99, 235, 0.1));
+      --bg-success: var(--color-background-success, rgba(22, 163, 74, 0.1));
+      --bg-warning: var(--color-background-warning, rgba(217, 119, 6, 0.12));
+      --bg-danger: var(--color-background-danger, rgba(220, 38, 38, 0.1));
+      --text-primary: var(--color-text-primary, #171923);
+      --text-secondary: var(--color-text-secondary, #4a5568);
+      --text-tertiary: var(--color-text-tertiary, #718096);
+      --text-info: var(--color-text-info, #2563eb);
+      --text-success: var(--color-text-success, #16a34a);
+      --text-warning: var(--color-text-warning, #b45309);
+      --text-danger: var(--color-text-danger, #dc2626);
+      --border-primary: var(--color-border-primary, rgba(15, 23, 42, 0.14));
+      --border-secondary: var(--color-border-secondary, rgba(15, 23, 42, 0.08));
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 12px;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      font-family: var(--font-body);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .stack {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      max-width: 960px;
+      margin: 0 auto;
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .title-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 500;
+      border: 1px solid var(--border-primary);
+      background: var(--bg-secondary);
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .badge-info {
+      background: var(--bg-info);
+      color: var(--text-info);
+      border-color: transparent;
+    }
+
+    .badge-success {
+      background: var(--bg-success);
+      color: var(--text-success);
+      border-color: transparent;
+    }
+
+    .badge-warning {
+      background: var(--bg-warning);
+      color: var(--text-warning);
+      border-color: transparent;
+    }
+
+    .badge-danger {
+      background: var(--bg-danger);
+      color: var(--text-danger);
+      border-color: transparent;
+    }
+
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+
+    .card {
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-primary);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .card-title {
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .controls-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .control-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      user-select: none;
+      font-weight: 500;
+    }
+
+    .toggle-label.disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 34px;
+      height: 19px;
+      flex-shrink: 0;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+      position: absolute;
+    }
+
+    .slider {
+      position: absolute;
+      inset: 0;
+      background: var(--bg-tertiary);
+      border: 1px solid var(--border-primary);
+      border-radius: 999px;
+      transition: background 0.15s ease;
+    }
+
+    .slider::before {
+      content: "";
+      position: absolute;
+      width: 13px;
+      height: 13px;
+      left: 2px;
+      top: 2px;
+      border-radius: 50%;
+      background: var(--text-secondary);
+      transition: transform 0.15s ease, background 0.15s ease;
+    }
+
+    .switch input:checked + .slider {
+      background: var(--bg-info);
+      border-color: var(--ring-primary);
+    }
+
+    .switch input:checked + .slider::before {
+      transform: translateX(15px);
+      background: var(--text-info);
+    }
+
+    select,
+    input[type="text"],
+    button {
+      font: inherit;
+      color: var(--text-primary);
+      background: var(--bg-primary);
+      border: 1px solid var(--border-primary);
+      border-radius: 6px;
+      padding: 4px 8px;
+    }
+
+    select:focus,
+    input[type="text"]:focus,
+    button:focus-visible {
+      outline: 2px solid var(--ring-primary);
+      outline-offset: 1px;
+    }
+
+    button {
+      cursor: pointer;
+      background: var(--bg-tertiary);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 4px 10px;
+      transition: opacity 0.12s ease;
+    }
+
+    button:hover:not(:disabled) {
+      opacity: 0.9;
+    }
+
+    button:disabled,
+    select:disabled,
+    input:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--bg-info);
+      color: var(--text-info);
+      border-color: transparent;
+    }
+
+    .note {
+      font-size: 12px;
+      color: var(--text-secondary);
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: var(--bg-tertiary);
+    }
+
+    .note-warning {
+      background: var(--bg-warning);
+      color: var(--text-warning);
+    }
+
+    .list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .item {
+      background: var(--bg-primary);
+      border: 1px solid var(--border-secondary);
+      border-radius: 6px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .item-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .item-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+    }
+
+    .muted {
+      color: var(--text-secondary);
+      font-size: 12px;
+    }
+
+    .msg-content {
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: var(--font-body);
+      font-size: 13px;
+      background: var(--bg-secondary);
+      border-radius: 5px;
+      padding: 6px 8px;
+      border: 1px solid var(--border-secondary);
+    }
+
+    .reply-form {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .reply-form input[type="text"] {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .empty {
+      color: var(--text-tertiary);
+      font-size: 12px;
+      padding: 6px 0;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <main class="stack">
+    <header class="header">
+      <div class="title-group">
+        <h1>Claude Sessions</h1>
+        <span id="peerBadge" class="badge mono">peer: -</span>
+      </div>
+      <span id="connBadge" class="badge">
+        <span class="dot"></span>
+        <span id="connText">Connecting...</span>
+      </span>
+    </header>
+
+    <section class="card" aria-label="Auto-wake settings">
+      <div class="controls-row">
+        <div class="control-group">
+          <label id="autoWakeLabel" class="toggle-label">
+            <span class="switch">
+              <input id="autoWakeToggle" type="checkbox" checked />
+              <span class="slider"></span>
+            </span>
+            <span>Auto-wake conversation</span>
+          </label>
+          <label class="control-group" style="gap: 6px;">
+            <span class="muted">Target:</span>
+            <select id="targetModeSelect" aria-label="Auto-wake target conversation">
+              <option value="current">Current conv</option>
+              <option value="new">New conv</option>
+            </select>
+          </label>
+        </div>
+        <span id="wakeBadge" class="badge hidden"></span>
+      </div>
+      <div id="capabilityNote" class="note note-warning hidden"></div>
+    </section>
+
+    <section class="card" aria-label="Live Inbox">
+      <div class="card-header">
+        <div class="card-title">
+          <span>Inbox</span>
+          <span id="inboxCountBadge" class="badge">0</span>
+        </div>
+        <button id="clearInboxBtn" type="button">Clear</button>
+      </div>
+      <div id="inboxList" class="list"></div>
+    </section>
+
+    <section class="card" aria-label="Live Claude Sessions">
+      <div class="card-header">
+        <div class="card-title">
+          <span>Live Claude Sessions</span>
+          <span id="sessionsCountBadge" class="badge">0</span>
+        </div>
+        <button id="refreshSessionsBtn" type="button">Refresh</button>
+      </div>
+      <div id="sessionsList" class="list"></div>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const PROTOCOL_VERSION = "2026-01-26";
+      const STORAGE_KEY_AUTO_WAKE = "cc_socks_auto_wake";
+      const STORAGE_KEY_TARGET_MODE = "cc_socks_target_mode";
+
+      const memoryStorage = {};
+      function safeGetStorage(key) {
+        try {
+          return window.sessionStorage.getItem(key);
+        } catch (_) {
+          return Object.prototype.hasOwnProperty.call(memoryStorage, key)
+            ? memoryStorage[key]
+            : null;
+        }
+      }
+      function safeSetStorage(key, value) {
+        memoryStorage[key] = String(value);
+        try {
+          window.sessionStorage.setItem(key, String(value));
+        } catch (_) {
+          // Opaque sandboxed origins may disallow sessionStorage.
+        }
+      }
+
+      const bootstrap = window.__CC_SOCKS_PUSH__ || {};
+      let nextRpcId = 1;
+      const pendingRequests = new Map();
+
+      const state = {
+        peerName: typeof bootstrap.peerName === "string" ? bootstrap.peerName : "cc-socks-mcp",
+        hasMessage: false,
+        hasServerTools: true,
+        autoWake: true,
+        targetMode: "current",
+        explicitAutoWakeArg: null,
+        explicitTargetModeArg: null,
+        userTouchedAutoWake: false,
+        userTouchedTargetMode: false,
+        lastAutoWokenSeq: typeof bootstrap.latestSeq === "number" ? bootstrap.latestSeq : 0,
+        seqInitialized: typeof bootstrap.latestSeq === "number",
+        autoSentSeqs: new Set(),
+        inbox: [],
+        liveSessions: [],
+        sseFailures: 0,
+        eventSource: null,
+        pollTimer: null,
+        isPollingMode: false,
+      };
+
+      const storedAutoWake = safeGetStorage(STORAGE_KEY_AUTO_WAKE);
+      if (storedAutoWake === "true" || storedAutoWake === "false") {
+        state.autoWake = storedAutoWake === "true";
+      }
+      const storedTargetMode = safeGetStorage(STORAGE_KEY_TARGET_MODE);
+      if (storedTargetMode === "current" || storedTargetMode === "new") {
+        state.targetMode = storedTargetMode;
+      }
+
+      const peerBadgeEl = document.getElementById("peerBadge");
+      const connBadgeEl = document.getElementById("connBadge");
+      const connTextEl = document.getElementById("connText");
+      const autoWakeLabelEl = document.getElementById("autoWakeLabel");
+      const autoWakeToggleEl = document.getElementById("autoWakeToggle");
+      const targetModeSelectEl = document.getElementById("targetModeSelect");
+      const wakeBadgeEl = document.getElementById("wakeBadge");
+      const capabilityNoteEl = document.getElementById("capabilityNote");
+      const inboxCountBadgeEl = document.getElementById("inboxCountBadge");
+      const clearInboxBtnEl = document.getElementById("clearInboxBtn");
+      const inboxListEl = document.getElementById("inboxList");
+      const sessionsCountBadgeEl = document.getElementById("sessionsCountBadge");
+      const refreshSessionsBtnEl = document.getElementById("refreshSessionsBtn");
+      const sessionsListEl = document.getElementById("sessionsList");
+
+      function setConnStatus(label, variant) {
+        connTextEl.textContent = label;
+        connBadgeEl.className = variant ? `badge ${variant}` : "badge";
+      }
+
+      function setWakeStatus(text, variant) {
+        if (!text) {
+          wakeBadgeEl.textContent = "";
+          wakeBadgeEl.className = "badge hidden";
+          return;
+        }
+        wakeBadgeEl.textContent = text;
+        wakeBadgeEl.className = variant ? `badge ${variant}` : "badge";
+      }
+
+      function applyHostContext(ctx) {
+        if (!ctx || typeof ctx !== "object") {
+          return;
+        }
+        if (ctx.theme === "light" || ctx.theme === "dark") {
+          document.documentElement.setAttribute("data-theme", ctx.theme);
+          document.documentElement.style.colorScheme = ctx.theme;
+        }
+        const vars = ctx.styles && ctx.styles.variables;
+        if (vars && typeof vars === "object") {
+          for (const [key, val] of Object.entries(vars)) {
+            if (
+              typeof key === "string" &&
+              typeof val === "string" &&
+              (key.startsWith("--color-") || key.startsWith("--font-"))
+            ) {
+              document.documentElement.style.setProperty(key, val);
+            }
+          }
+        }
+      }
+
+      function sendRequest(method, params, timeoutMs = 15000) {
+        const id = nextRpcId++;
+        return new Promise((resolve, reject) => {
+          const timer = window.setTimeout(() => {
+            pendingRequests.delete(id);
+            reject(new Error(`RPC timeout for ${method}`));
+          }, timeoutMs);
+          pendingRequests.set(id, { resolve, reject, timer });
+          window.parent.postMessage(
+            { jsonrpc: "2.0", id, method, params: params || {} },
+            "*"
+          );
+        });
+      }
+
+      function sendNotification(method, params) {
+        window.parent.postMessage(
+          { jsonrpc: "2.0", method, params: params || {} },
+          "*"
+        );
+      }
+
+      function parseToolResultPayload(result) {
+        if (!result || typeof result !== "object") {
+          return null;
+        }
+        if (result.structuredContent && typeof result.structuredContent === "object") {
+          return result.structuredContent;
+        }
+        const content = result.content;
+        if (Array.isArray(content)) {
+          for (const item of content) {
+            if (item && item.type === "text" && typeof item.text === "string") {
+              try {
+                return JSON.parse(item.text);
+              } catch (_) {
+                return null;
+              }
+            }
+          }
+        }
+        return null;
+      }
+
+      async function callServerTool(name, args) {
+        const result = await sendRequest("tools/call", {
+          name,
+          arguments: args || {},
+        });
+        const payload = parseToolResultPayload(result);
+        if (result && result.isError) {
+          const errMsg = payload && payload.error ? payload.error : `Tool ${name} failed`;
+          throw new Error(errMsg);
+        }
+        return payload || {};
+      }
+
+      function formatTime(epochSec) {
+        if (typeof epochSec !== "number" || !Number.isFinite(epochSec)) {
+          return "";
+        }
+        try {
+          return new Date(epochSec * 1000).toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          });
+        } catch (_) {
+          return "";
+        }
+      }
+
+      function senderLabelFor(msg) {
+        if (msg.session_id) {
+          return msg.session_id;
+        }
+        if (msg.from_uri) {
+          return msg.from_uri;
+        }
+        return "unknown";
+      }
+
+      function syncControlsUI() {
+        peerBadgeEl.textContent = `peer: ${state.peerName}`;
+
+        if (state.hasMessage) {
+          autoWakeToggleEl.disabled = false;
+          targetModeSelectEl.disabled = false;
+          autoWakeLabelEl.classList.remove("disabled");
+          autoWakeToggleEl.checked = state.autoWake;
+          targetModeSelectEl.value = state.targetMode;
+          capabilityNoteEl.classList.add("hidden");
+          capabilityNoteEl.textContent = "";
+        } else {
+          autoWakeToggleEl.disabled = true;
+          targetModeSelectEl.disabled = true;
+          autoWakeLabelEl.classList.add("disabled");
+          autoWakeToggleEl.checked = false;
+          targetModeSelectEl.value = state.targetMode;
+          capabilityNoteEl.textContent =
+            "Auto-wake and Send to chat are disabled in global sidebar mode because this host view has no owning conversation.";
+          capabilityNoteEl.classList.remove("hidden");
+        }
+      }
+
+      async function sendInboxMessageToChat(msg, mode) {
+        if (!state.hasMessage) {
+          return;
+        }
+        const sender = senderLabelFor(msg);
+        const text = `Incoming message from Claude Code session \`${sender}\` (seq #${msg.seq}):\n\n${msg.content || ""}`;
+        const params = {
+          role: "user",
+          content: [{ type: "text", text }],
+        };
+        if (mode === "new") {
+          params._meta = {
+            "com.google.antigravity/message": { target: "new" },
+          };
+        }
+        await sendRequest("ui/message", params);
+      }
+
+      async function triggerAutoWakeForMessage(msg) {
+        if (!state.hasMessage || !state.autoWake) {
+          return;
+        }
+        if (typeof msg.seq !== "number" || msg.seq <= state.lastAutoWokenSeq) {
+          return;
+        }
+        state.lastAutoWokenSeq = msg.seq;
+        state.autoSentSeqs.add(msg.seq);
+        renderInbox();
+        try {
+          await sendInboxMessageToChat(msg, state.targetMode);
+          const prefix =
+            state.targetMode === "new" ? "Started new conversation" : "Woke conversation";
+          setWakeStatus(`${prefix} (#${msg.seq})`, "badge-success");
+        } catch (err) {
+          setWakeStatus(
+            `Wake failed (#${msg.seq}): ${err && err.message ? err.message : "error"}`,
+            "badge-danger"
+          );
+        }
+      }
+
+      function mergeInboxMessages(messages) {
+        if (!Array.isArray(messages)) {
+          return [];
+        }
+        const bySeq = new Map();
+        for (const item of state.inbox) {
+          if (item && typeof item.seq === "number") {
+            bySeq.set(item.seq, item);
+          }
+        }
+        const newlyAdded = [];
+        for (const item of messages) {
+          if (!item || typeof item.seq !== "number") {
+            continue;
+          }
+          if (!bySeq.has(item.seq)) {
+            newlyAdded.push(item);
+          }
+          bySeq.set(item.seq, item);
+        }
+        state.inbox = Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+        newlyAdded.sort((a, b) => a.seq - b.seq);
+        return newlyAdded;
+      }
+
+      function renderInbox() {
+        inboxCountBadgeEl.textContent = String(state.inbox.length);
+        clearInboxBtnEl.disabled = state.inbox.length === 0;
+        inboxListEl.replaceChildren();
+
+        if (state.inbox.length === 0) {
+          const emptyEl = document.createElement("div");
+          emptyEl.className = "empty";
+          emptyEl.textContent = "No incoming peer messages.";
+          inboxListEl.appendChild(emptyEl);
+          return;
+        }
+
+        const ordered = [...state.inbox].sort((a, b) => b.seq - a.seq);
+        for (const msg of ordered) {
+          const itemEl = document.createElement("div");
+          itemEl.className = "item";
+
+          const topEl = document.createElement("div");
+          topEl.className = "item-top";
+
+          const metaEl = document.createElement("div");
+          metaEl.className = "item-meta";
+
+          const seqBadge = document.createElement("span");
+          seqBadge.className = "badge mono";
+          seqBadge.textContent = `#${msg.seq}`;
+          metaEl.appendChild(seqBadge);
+
+          const senderEl = document.createElement("span");
+          senderEl.className = "mono";
+          senderEl.textContent = msg.from_uri || msg.session_id || "unknown";
+          metaEl.appendChild(senderEl);
+
+          if (msg.session_id && msg.from_uri && msg.session_id !== msg.from_uri) {
+            const sidEl = document.createElement("span");
+            sidEl.className = "muted mono";
+            sidEl.textContent = `(${msg.session_id})`;
+            metaEl.appendChild(sidEl);
+          }
+
+          const timeLabel = formatTime(msg.received_at);
+          if (timeLabel) {
+            const timeEl = document.createElement("span");
+            timeEl.className = "muted";
+            timeEl.textContent = timeLabel;
+            metaEl.appendChild(timeEl);
+          }
+
+          if (state.autoSentSeqs.has(msg.seq)) {
+            const autoBadge = document.createElement("span");
+            autoBadge.className = "badge badge-success";
+            autoBadge.textContent = "Auto-sent";
+            metaEl.appendChild(autoBadge);
+          }
+
+          topEl.appendChild(metaEl);
+
+          const sendBtn = document.createElement("button");
+          sendBtn.type = "button";
+          sendBtn.className = "btn-primary";
+          sendBtn.textContent = "Send to chat";
+          sendBtn.disabled = !state.hasMessage;
+          if (!state.hasMessage) {
+            sendBtn.title = "Unavailable in global sidebar view";
+          }
+          sendBtn.addEventListener("click", async () => {
+            sendBtn.disabled = true;
+            try {
+              await sendInboxMessageToChat(msg, state.targetMode);
+              setWakeStatus(`Sent #${msg.seq} to chat`, "badge-info");
+            } catch (err) {
+              setWakeStatus(
+                `Send failed: ${err && err.message ? err.message : "error"}`,
+                "badge-danger"
+              );
+            } finally {
+              sendBtn.disabled = !state.hasMessage;
+            }
+          });
+          topEl.appendChild(sendBtn);
+          itemEl.appendChild(topEl);
+
+          const contentEl = document.createElement("pre");
+          contentEl.className = "msg-content";
+          contentEl.textContent = msg.content || "";
+          itemEl.appendChild(contentEl);
+
+          inboxListEl.appendChild(itemEl);
+        }
+      }
+
+      function renderSessions() {
+        sessionsCountBadgeEl.textContent = String(state.liveSessions.length);
+        sessionsListEl.replaceChildren();
+
+        if (state.liveSessions.length === 0) {
+          const emptyEl = document.createElement("div");
+          emptyEl.className = "empty";
+          emptyEl.textContent = "No live Claude Code sessions detected.";
+          sessionsListEl.appendChild(emptyEl);
+          return;
+        }
+
+        for (const sess of state.liveSessions) {
+          const itemEl = document.createElement("div");
+          itemEl.className = "item";
+
+          const topEl = document.createElement("div");
+          topEl.className = "item-top";
+
+          const metaEl = document.createElement("div");
+          metaEl.className = "item-meta";
+
+          const nameEl = document.createElement("strong");
+          nameEl.textContent = sess.name || "(unnamed)";
+          metaEl.appendChild(nameEl);
+
+          const pidBadge = document.createElement("span");
+          pidBadge.className = "badge mono";
+          pidBadge.textContent = `pid ${sess.pid}`;
+          metaEl.appendChild(pidBadge);
+
+          if (sess.status) {
+            const statusBadge = document.createElement("span");
+            statusBadge.className =
+              sess.status === "waiting" ? "badge badge-warning" : "badge badge-info";
+            statusBadge.textContent = sess.status;
+            metaEl.appendChild(statusBadge);
+          }
+
+          topEl.appendChild(metaEl);
+
+          const sidEl = document.createElement("span");
+          sidEl.className = "muted mono";
+          sidEl.textContent = sess.session_id || "";
+          topEl.appendChild(sidEl);
+          itemEl.appendChild(topEl);
+
+          if (sess.cwd) {
+            const cwdEl = document.createElement("div");
+            cwdEl.className = "muted mono";
+            cwdEl.textContent = sess.cwd;
+            itemEl.appendChild(cwdEl);
+          }
+
+          const formEl = document.createElement("form");
+          formEl.className = "reply-form";
+
+          const inputEl = document.createElement("input");
+          inputEl.type = "text";
+          inputEl.placeholder = `Message ${sess.name || "pid " + sess.pid}...`;
+
+          const sendBtn = document.createElement("button");
+          sendBtn.type = "submit";
+          sendBtn.className = "btn-primary";
+          sendBtn.textContent = "Send";
+
+          const feedbackEl = document.createElement("span");
+          feedbackEl.className = "muted";
+
+          formEl.addEventListener("submit", async (ev) => {
+            ev.preventDefault();
+            const text = inputEl.value.trim();
+            if (!text) {
+              return;
+            }
+            inputEl.disabled = true;
+            sendBtn.disabled = true;
+            feedbackEl.textContent = "Sending...";
+            try {
+              await callServerTool("app_send_message", {
+                target: sess.pid,
+                message: text,
+                priority: "next",
+              });
+              inputEl.value = "";
+              feedbackEl.textContent = "Delivered";
+            } catch (err) {
+              feedbackEl.textContent =
+                err && err.message ? err.message : "Delivery failed";
+            } finally {
+              inputEl.disabled = false;
+              sendBtn.disabled = false;
+            }
+          });
+
+          formEl.appendChild(inputEl);
+          formEl.appendChild(sendBtn);
+          itemEl.appendChild(formEl);
+          itemEl.appendChild(feedbackEl);
+
+          sessionsListEl.appendChild(itemEl);
+        }
+      }
+
+      async function refreshState({ wakeNew = false } = {}) {
+        const data = await callServerTool("app_get_state", {});
+        if (typeof data.peer_name === "string" && data.peer_name) {
+          state.peerName = data.peer_name;
+        }
+        if (Array.isArray(data.live_sessions)) {
+          state.liveSessions = data.live_sessions;
+        }
+        const serverInbox = Array.isArray(data.inbox) ? data.inbox : [];
+        const serverSeqSet = new Set(
+          serverInbox.map((m) => (m && typeof m.seq === "number" ? m.seq : -1))
+        );
+        state.inbox = state.inbox.filter((m) => serverSeqSet.has(m.seq));
+        const newlyAdded = mergeInboxMessages(serverInbox);
+
+        if (!state.seqInitialized && typeof data.latest_seq === "number") {
+          state.lastAutoWokenSeq = data.latest_seq;
+          state.seqInitialized = true;
+        }
+
+        syncControlsUI();
+        renderInbox();
+        renderSessions();
+
+        if (wakeNew) {
+          for (const msg of newlyAdded) {
+            await triggerAutoWakeForMessage(msg);
+          }
+        }
+      }
+
+      function startPollingFallback() {
+        if (state.pollTimer !== null) {
+          return;
+        }
+        state.isPollingMode = true;
+        setConnStatus("Polling (2s fallback)", "badge-warning");
+        state.pollTimer = window.setInterval(() => {
+          refreshState({ wakeNew: true }).catch(() => {});
+        }, 2000);
+      }
+
+      function connectSSE() {
+        if (!bootstrap.eventsUrl || typeof window.EventSource !== "function") {
+          startPollingFallback();
+          return;
+        }
+        if (state.eventSource) {
+          try {
+            state.eventSource.close();
+          } catch (_) {}
+        }
+
+        const es = new window.EventSource(bootstrap.eventsUrl);
+        state.eventSource = es;
+
+        es.addEventListener("ready", (ev) => {
+          state.sseFailures = 0;
+          setConnStatus("Live (SSE)", "badge-success");
+          try {
+            const data = JSON.parse(ev.data);
+            if (typeof data.peer_name === "string" && data.peer_name) {
+              state.peerName = data.peer_name;
+              peerBadgeEl.textContent = `peer: ${state.peerName}`;
+            }
+            if (!state.seqInitialized && typeof data.seq === "number") {
+              state.lastAutoWokenSeq = data.seq;
+              state.seqInitialized = true;
+            }
+          } catch (_) {}
+        });
+
+        es.addEventListener("inbox_message", (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (!msg || typeof msg.seq !== "number") {
+              return;
+            }
+            mergeInboxMessages([msg]);
+            renderInbox();
+            triggerAutoWakeForMessage(msg);
+          } catch (_) {}
+        });
+
+        es.onerror = () => {
+          state.sseFailures += 1;
+          if (state.sseFailures >= 2) {
+            try {
+              es.close();
+            } catch (_) {}
+            state.eventSource = null;
+            startPollingFallback();
+          } else {
+            setConnStatus("Reconnecting SSE...", "badge-warning");
+          }
+        };
+      }
+
+      function applyToolArgs(args, isExplicitInput) {
+        if (!args || typeof args !== "object") {
+          return;
+        }
+        const hasStoredWake = safeGetStorage(STORAGE_KEY_AUTO_WAKE) !== null;
+        if (
+          typeof args.auto_wake === "boolean" &&
+          !state.userTouchedAutoWake &&
+          (isExplicitInput || !hasStoredWake)
+        ) {
+          state.explicitAutoWakeArg = args.auto_wake;
+          state.autoWake = args.auto_wake;
+          safeSetStorage(STORAGE_KEY_AUTO_WAKE, String(args.auto_wake));
+        }
+        const hasStoredMode = safeGetStorage(STORAGE_KEY_TARGET_MODE) !== null;
+        if (
+          (args.target_mode === "current" || args.target_mode === "new") &&
+          !state.userTouchedTargetMode &&
+          (isExplicitInput || !hasStoredMode)
+        ) {
+          state.explicitTargetModeArg = args.target_mode;
+          state.targetMode = args.target_mode;
+          safeSetStorage(STORAGE_KEY_TARGET_MODE, args.target_mode);
+        }
+        syncControlsUI();
+      }
+
+      window.addEventListener("message", (event) => {
+        const msg = event.data;
+        if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") {
+          return;
+        }
+
+        if (
+          msg.id !== undefined &&
+          (Object.prototype.hasOwnProperty.call(msg, "result") ||
+            Object.prototype.hasOwnProperty.call(msg, "error"))
+        ) {
+          const pending = pendingRequests.get(msg.id);
+          if (!pending) {
+            return;
+          }
+          pendingRequests.delete(msg.id);
+          window.clearTimeout(pending.timer);
+          if (msg.error) {
+            pending.reject(new Error(msg.error.message || "JSON-RPC error"));
+          } else {
+            pending.resolve(msg.result);
+          }
+          return;
+        }
+
+        if (msg.id !== undefined && typeof msg.method === "string") {
+          if (msg.method === "ping") {
+            window.parent.postMessage({ jsonrpc: "2.0", id: msg.id, result: {} }, "*");
+          } else {
+            window.parent.postMessage(
+              {
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32601, message: `Method not found: ${msg.method}` },
+              },
+              "*"
+            );
+          }
+          return;
+        }
+
+        if (typeof msg.method === "string") {
+          if (msg.method === "ui/notifications/host-context-changed") {
+            applyHostContext(msg.params);
+          } else if (msg.method === "ui/notifications/tool-input") {
+            const args = msg.params && msg.params.arguments;
+            applyToolArgs(args, true);
+          } else if (msg.method === "ui/notifications/tool-result") {
+            const payload = parseToolResultPayload(msg.params);
+            if (payload && typeof payload === "object") {
+              applyToolArgs(payload, false);
+              refreshState({ wakeNew: false }).catch(() => {});
+            }
+          }
+        }
+      });
+
+      autoWakeToggleEl.addEventListener("change", () => {
+        state.userTouchedAutoWake = true;
+        state.autoWake = Boolean(autoWakeToggleEl.checked);
+        safeSetStorage(STORAGE_KEY_AUTO_WAKE, String(state.autoWake));
+        if (!state.autoWake) {
+          setWakeStatus("", "");
+        }
+      });
+
+      targetModeSelectEl.addEventListener("change", () => {
+        state.userTouchedTargetMode = true;
+        const val = targetModeSelectEl.value;
+        state.targetMode = val === "new" ? "new" : "current";
+        safeSetStorage(STORAGE_KEY_TARGET_MODE, state.targetMode);
+      });
+
+      clearInboxBtnEl.addEventListener("click", async () => {
+        clearInboxBtnEl.disabled = true;
+        try {
+          await callServerTool("app_clear_inbox", {});
+          state.inbox = [];
+          renderInbox();
+        } catch (err) {
+          setWakeStatus(
+            `Clear failed: ${err && err.message ? err.message : "error"}`,
+            "badge-danger"
+          );
+        } finally {
+          clearInboxBtnEl.disabled = state.inbox.length === 0;
+        }
+      });
+
+      refreshSessionsBtnEl.addEventListener("click", async () => {
+        refreshSessionsBtnEl.disabled = true;
+        try {
+          await refreshState({ wakeNew: false });
+        } finally {
+          refreshSessionsBtnEl.disabled = false;
+        }
+      });
+
+      async function boot() {
+        syncControlsUI();
+        renderInbox();
+        renderSessions();
+        try {
+          const initResult = await sendRequest("ui/initialize", {
+            protocolVersion: PROTOCOL_VERSION,
+            appInfo: { name: "cc-socks-panel", version: "0.1.0" },
+            appCapabilities: {},
+          });
+          const hostCaps = (initResult && initResult.hostCapabilities) || {};
+          state.hasMessage = Boolean(hostCaps.message);
+          state.hasServerTools =
+            hostCaps.serverTools === undefined ? true : Boolean(hostCaps.serverTools);
+          applyHostContext(initResult && initResult.hostContext);
+          sendNotification("ui/notifications/initialized", {});
+          syncControlsUI();
+          await refreshState({ wakeNew: false });
+          connectSSE();
+        } catch (err) {
+          setConnStatus("Bridge init failed", "badge-danger");
+        }
+      }
+
+      boot();
+    })();
+  </script>
+</body>
+</html>

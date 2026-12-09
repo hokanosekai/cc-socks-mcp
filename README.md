@@ -8,6 +8,8 @@ Zero-dependency Python 3.11+ stdio MCP server bridging **live interactive Claude
 - **Read session transcripts:** Stream normalized conversation turns (`user` / `assistant`) and summarized tool usage from any live or saved session without loading multi-MB `.jsonl` files into memory.
 - **Chat directly with live terminals (`cc-socks`):** Inject verbatim messages into running interactive Claude Code sessions over `peerProtocol: 1` Unix domain sockets, with dual-source `wait_for_reply` (direct peer socket inbox **or** `.jsonl` transcript fallback).
 - **Bidirectional peer participation:** Registers the MCP server as a peer in `<claude_dir>/sessions/` with its own `0600` Unix socket and `.key` file so live Claude Code sessions can see it and reply back via `read_inbox`.
+- **Interactive Auto-wake MCP App side panel (`open_cc_socks_panel`):** Ships a self-contained single-file UI resource (`ui://cc-socks/app.html`) backed by an ephemeral loopback SSE push server so incoming peer messages appear immediately and can automatically wake the owning (or a new) conversation.
+- **Headless background inbox watcher (`cc-socks-mcp wait-inbox`):** Long-poll CLI subcommand that blocks on the running server's loopback `/wait` endpoint and exits `0` on message arrival (or `124` on timeout) for background task wake-up workflows.
 - **Headless `claude -p` subagents:** Run synchronous or tracked background `claude -p` tasks (`start_session`, `list_jobs`, `get_job`, `cancel_job`) with profile support, automatic live-session fork protection, and clean process-group teardown on exit.
 - **Zero mandatory runtime dependencies:** Implemented purely with the Python 3.11+ standard library for instant startup and clean stdio JSON-RPC framing.
 
@@ -26,10 +28,24 @@ Zero-dependency Python 3.11+ stdio MCP server bridging **live interactive Claude
 | `read_session_transcript` | Read recent or initial turns from a live or saved session | `target`, `limit?=25`, `include_tools?=false`, `tail?=true`, `max_chars_per_turn?=2000` |
 | `send_to_live_session` | Send a verbatim message to a live terminal over `cc-socks` | `target`, `message`, `priority?="next"`, `wait_for_reply?=false`, `timeout_seconds?=60` |
 | `read_inbox` | Read incoming peer messages on the local socket listener | `from_target?`, `since_seq?=0`, `clear?=false` |
+| `open_cc_socks_panel` | Open the interactive Claude Sessions side panel with live SSE inbox & Auto-wake | `auto_wake?`, `target_mode?="current"` |
 | `start_session` | Run or resume/fork a headless `claude -p` session (sync or background) | `prompt`, `cwd`, `profile?`, `model?`, `permission_mode?`, `allowed_tools?`, `max_turns?`, `append_system_prompt?`, `resume_session_id?`, `fork_session?`, `background?=false`, `timeout_seconds?=300` |
 | `list_jobs` | List tracked background `start_session` jobs | `status_filter?` |
 | `get_job` | Fetch status and output of a background job | `job_id`, `wait_seconds?=0` |
 | `cancel_job` | Cancel a running background job (terminates its process group) | `job_id` |
+
+*(Three additional app-only tools—`app_get_state`, `app_send_message`, and `app_clear_inbox`—are scoped with `visibility: ["app"]` for the `ui://cc-socks/app.html` panel.)*
+
+## Headless Background Watcher (`cc-socks-mcp wait-inbox`)
+
+While an MCP server instance is running, it binds an ephemeral `127.0.0.1` push server and writes a `0600` runtime pointer file under `${XDG_RUNTIME_DIR:-$TMPDIR}/cc-socks-mcp/peer-<peer_name>.json`.
+
+```bash
+cc-socks-mcp wait-inbox [--from <target>] [--since-seq <N> | --include-existing] [--timeout <sec>] [--peer-name <name>] [--json]
+```
+
+- **Default behavior:** Waits for the next *new* message arriving after the request starts (`since_seq = -1` resolved atomically on the server). Pass `--include-existing` (or `--since-seq 0`) to return immediately if unread messages are already buffered.
+- **Exit codes:** `0` when a matching message arrives, `124` on timeout, `1` if the MCP server is not running or unreachable, `2` on invalid CLI arguments or config.
 
 ## Installation
 
@@ -118,8 +134,9 @@ Then edit `~/.gemini/config/plugins/cc-socks/mcp_config.json` (subsequent `make 
 
 ## Security & Safety Notes
 
-- **Strict file permissions:** Peer Unix domain sockets, `.key` files, and peer session registry `.json` files are created with `0600` permissions (and `0700` socket directories when created by the server).
-- **Secret isolation:** Companion `.key` `peerToken` values are held strictly in memory for socket authentication and are never logged, printed, or returned in tool payloads or error messages.
+- **Strict file permissions:** Peer Unix domain sockets, `.key` files, peer session registry `.json` files, and push-server runtime pointer files are created with `0600` permissions (and `0700` directories when created by the server).
+- **Secret isolation:** Companion `.key` `peerToken` values and per-process loopback push-server tokens are held strictly in memory (or `0600` runtime pointer files for local CLI handoff) and are never logged, printed, or returned in tool payloads or error messages.
+- **Loopback push server hardening:** The ephemeral HTTP server binds only `127.0.0.1:0`, validates loopback `Host` headers (`403` otherwise), and authenticates `?token=` with constant-time `hmac.compare_digest` (`401` otherwise).
 - **Verbatim live injection:** `send_to_live_session` forwards your message verbatim and never bypasses interactive terminal approval prompts (`target_status: "waiting"` is surfaced on timeout).
 - **Live-session fork guard:** Calling `start_session` with `resume_session_id` pointing to a currently live terminal automatically sets `fork_session=True` (`auto_forked: true`), and explicitly passing `fork_session=False` is rejected to prevent clobbering the active terminal.
 - **Clean shutdown:** On EOF, `atexit`, `SIGTERM`, or `SIGINT`, the server terminates all running background `claude -p` process groups (`SIGTERM` followed by `SIGKILL` after a grace period) and removes its own `.sock`, `.json`, and `.key` files.

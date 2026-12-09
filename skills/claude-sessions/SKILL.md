@@ -31,7 +31,17 @@ Use the `cc-socks` MCP tools to coordinate across live interactive Claude Code t
   - `"timeout"`: No reply arrived within `timeout_seconds`. Check `target_status` — if it is `"waiting"`, the interactive terminal is likely paused on a permission or approval prompt in the user's terminal.
 - Use `read_inbox` (with optional `from_target`, `since_seq`, `clear`) to collect peer socket replies sent asynchronously by live sessions.
 
-## 4. Spawn, Resume, or Fork Headless Subagents (`start_session`)
+## 4. Push Notifications & Auto-Wake
+
+- **Interactive Side Panel (`open_cc_socks_panel`):**
+  - Call `open_cc_socks_panel` (all arguments optional: `auto_wake`, `target_mode`: `"current"` or `"new"`) to open the live **Claude Sessions** MCP App side panel.
+  - Streams incoming `cc-socks` messages in real time over an authenticated loopback SSE channel (with 2s polling fallback) and, when **Auto-wake conversation** is enabled in a conversation pane, automatically forwards new incoming peer messages into the current (or a new) conversation.
+  - Note: In the global sidebar view where no conversation is attached, Auto-wake and **Send to chat** are disabled automatically while live inbox viewing and inline session replies remain active.
+- **Headless Background Watcher (`cc-socks-mcp wait-inbox`):**
+  - When delegating long-running work to a live terminal and wanting an automatic background wake-up without keeping a UI panel open, launch `cc-socks-mcp wait-inbox [--from <target>] [--since-seq <N>] [--include-existing] [--timeout <sec>] [--peer-name <name>] [--json]` as a background command (`WaitMsBeforeAsync=500`, `NotificationTimeoutSeconds=...`).
+  - By default it waits for the next *new* message (`since_seq = -1` resolved atomically at wait start), prints the message and exits `0` when one arrives (immediately waking the conversation), or exits `124` on timeout.
+
+## 5. Spawn, Resume, or Fork Headless Subagents (`start_session`)
 
 - **New task or parallel fan-out:** Call `start_session` with `prompt` and `cwd`.
   - Set `background: true` to launch parallel subagents without blocking, then track them with `list_jobs`, `get_job(job_id, wait_seconds=...)`, and `cancel_job(job_id)`.

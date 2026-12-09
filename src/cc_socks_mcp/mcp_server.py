@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import importlib.resources
 import json
 import math
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, TextIO
 
 from cc_socks_mcp import __version__
 from cc_socks_mcp.config import VALID_PERMISSION_MODES, Config
+from cc_socks_mcp.push_server import CcSocksPushServer
 from cc_socks_mcp.runner import ClaudeRunner, LiveSessionResumeError, RunnerError
 from cc_socks_mcp.sessions import (
     AmbiguousTargetError,
@@ -40,6 +43,10 @@ JSONRPC_INVALID_PARAMS = -32602
 JSONRPC_INTERNAL_ERROR = -32603
 
 _REPLY_POLL_INTERVAL_SECONDS = 0.2
+
+APP_RESOURCE_URI = "ui://cc-socks/app.html"
+APP_MIME_TYPE = "text/html;profile=mcp-app"
+_BOOTSTRAP_MARKER = "<!--__CC_SOCKS_BOOTSTRAP__-->"
 
 _TARGET_SCHEMA: dict[str, Any] = {
     "oneOf": [
@@ -328,6 +335,81 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "open_cc_socks_panel",
+        "title": "Claude Sessions",
+        "description": (
+            "Open the interactive Claude Sessions side panel with live cc-socks inbox, "
+            "session messaging, and automatic conversation wake-up."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "auto_wake": {
+                    "type": "boolean",
+                    "description": "Initial auto-wake toggle state for incoming peer messages.",
+                },
+                "target_mode": {
+                    "type": "string",
+                    "enum": ["current", "new"],
+                    "description": "Wake-up target conversation mode: 'current' or 'new'.",
+                },
+            },
+            "additionalProperties": False,
+        },
+        "_meta": {
+            "ui": {"resourceUri": APP_RESOURCE_URI},
+            "com.google.antigravity/ui": {
+                "entrypoints": [
+                    {"type": "aux_pane", "title": "Claude Sessions"},
+                    {"type": "global", "title": "Claude Sessions"},
+                ]
+            },
+        },
+    },
+    {
+        "name": "app_get_state",
+        "description": "Internal panel tool: fetch live sessions, inbox messages, and latest_seq.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "app_send_message",
+        "description": "Internal panel tool: deliver a message to a live Claude Code session.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": _TARGET_SCHEMA,
+                "message": {
+                    "type": "string",
+                    "description": "Verbatim message text to deliver to the live session.",
+                },
+                "priority": {
+                    "type": "string",
+                    "enum": sorted(VALID_PRIORITIES),
+                    "default": "next",
+                    "description": "Peer delivery priority: now, next, or later.",
+                },
+            },
+            "required": ["target", "message"],
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "app_clear_inbox",
+        "description": "Internal panel tool: clear all received messages from the cc-socks inbox.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
 ]
 
 _TOOL_ERROR_TYPES = (
@@ -465,6 +547,40 @@ def _optional_str_list(args: dict[str, Any], key: str) -> list[str] | None:
     return list(val)
 
 
+def _optional_priority(args: dict[str, Any], default: str = "next") -> str:
+    raw_priority = _optional_str(args, "priority")
+    priority = default if raw_priority is None else raw_priority
+    if priority not in VALID_PRIORITIES:
+        valid = ", ".join(sorted(VALID_PRIORITIES))
+        raise ValueError(f"Invalid priority {priority!r}; expected one of: {valid}")
+    return priority
+
+
+def _safe_inline_json(payload: Any) -> str:
+    """Serialize JSON safely for embedding inside an HTML `<script>` tag."""
+    raw = json.dumps(payload, separators=(",", ":"))
+    return (
+        raw.replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def _load_app_html_template() -> str:
+    """Load the bundled `assets/app.html` MCP App template."""
+    try:
+        return (
+            importlib.resources.files("cc_socks_mcp.assets")
+            .joinpath("app.html")
+            .read_text(encoding="utf-8")
+        )
+    except (FileNotFoundError, ModuleNotFoundError):
+        fallback = Path(__file__).resolve().parent / "assets" / "app.html"
+        return fallback.read_text(encoding="utf-8")
+
+
 class CcSocksMcpServer:
     """Zero-dependency stdio JSON-RPC 2.0 MCP server for cc-socks and headless claude -p."""
 
@@ -474,6 +590,7 @@ class CcSocksMcpServer:
         sessions: SessionStore | None = None,
         transport: CcSocksTransport | None = None,
         runner: ClaudeRunner | None = None,
+        push_server: CcSocksPushServer | None = None,
     ) -> None:
         self.config = config
         self.transport = transport if transport is not None else CcSocksTransport(config)
@@ -483,7 +600,13 @@ class CcSocksMcpServer:
             else SessionStore(config.claude_dir, own_pid=self.transport.pid)
         )
         self.runner = runner if runner is not None else ClaudeRunner(config, self.sessions)
+        self.push_server = (
+            push_server
+            if push_server is not None
+            else CcSocksPushServer(self.transport, peer_name=config.peer_name)
+        )
         self._shutdown_lock = threading.Lock()
+        self._push_lock = threading.Lock()
         self._tool_handlers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
             "list_live_sessions": self._tool_list_live_sessions,
             "list_saved_sessions": self._tool_list_saved_sessions,
@@ -494,15 +617,28 @@ class CcSocksMcpServer:
             "list_jobs": self._tool_list_jobs,
             "get_job": self._tool_get_job,
             "cancel_job": self._tool_cancel_job,
+            "open_cc_socks_panel": self._tool_open_cc_socks_panel,
+            "app_get_state": self._tool_app_get_state,
+            "app_send_message": self._tool_app_send_message,
+            "app_clear_inbox": self._tool_app_clear_inbox,
         }
 
+    def _ensure_push_server(self) -> CcSocksPushServer:
+        with self._push_lock:
+            if self.push_server.port <= 0:
+                self.push_server.start()
+            return self.push_server
+
     def shutdown(self) -> None:
-        """Idempotently shut down background runner jobs and close the peer socket listener."""
+        """Idempotently shut down runner jobs, push server, and peer socket listener."""
         with self._shutdown_lock:
             try:
                 self.runner.shutdown()
             finally:
-                self.transport.close()
+                try:
+                    self.push_server.close()
+                finally:
+                    self.transport.close()
 
     def handle_request(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         """Handle a single decoded JSON-RPC 2.0 request/notification dict."""
@@ -543,6 +679,15 @@ class CcSocksMcpServer:
         if method == "tools/call":
             return self._handle_tools_call(req_id, params_dict)
 
+        if method == "resources/list":
+            return _result_response(req_id, self._handle_resources_list())
+
+        if method == "resources/read":
+            return self._handle_resources_read(req_id, params_dict)
+
+        if method == "resources/templates/list":
+            return _result_response(req_id, {"resourceTemplates": []})
+
         return _error_response(req_id, JSONRPC_METHOD_NOT_FOUND, f"Method not found: {method}")
 
     def _handle_initialize(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -555,12 +700,76 @@ class CcSocksMcpServer:
             "protocolVersion": negotiated,
             "capabilities": {
                 "tools": {"listChanged": False},
+                "resources": {},
             },
             "serverInfo": {
                 "name": "cc-socks-mcp",
                 "version": __version__,
             },
         }
+
+    def _resource_ui_meta(self, push_server: CcSocksPushServer) -> dict[str, Any]:
+        return {
+            "ui": {
+                "csp": {
+                    "connectDomains": [push_server.connect_origin],
+                },
+                "prefersBorder": False,
+            }
+        }
+
+    def _handle_resources_list(self) -> dict[str, Any]:
+        push_server = self._ensure_push_server()
+        return {
+            "resources": [
+                {
+                    "uri": APP_RESOURCE_URI,
+                    "name": "Claude Sessions Panel",
+                    "description": (
+                        "Interactive side panel for live Claude Code sessions, incoming "
+                        "cc-socks inbox messages, and auto-wake."
+                    ),
+                    "mimeType": APP_MIME_TYPE,
+                    "_meta": self._resource_ui_meta(push_server),
+                }
+            ]
+        }
+
+    def _handle_resources_read(self, req_id: Any, params: dict[str, Any]) -> dict[str, Any]:
+        uri = params.get("uri")
+        if not isinstance(uri, str) or not uri:
+            return _error_response(
+                req_id, JSONRPC_INVALID_PARAMS, "Missing or invalid resource uri"
+            )
+        if uri != APP_RESOURCE_URI:
+            return _error_response(req_id, JSONRPC_INVALID_PARAMS, f"Unknown resource URI: {uri}")
+
+        push_server = self._ensure_push_server()
+        template = _load_app_html_template()
+        bootstrap = {
+            "eventsUrl": push_server.events_url,
+            "peerName": self.config.peer_name,
+            "latestSeq": self.transport.latest_seq(),
+        }
+        script_tag = f"<script>window.__CC_SOCKS_PUSH__ = {_safe_inline_json(bootstrap)};</script>"
+        if _BOOTSTRAP_MARKER in template:
+            rendered = template.replace(_BOOTSTRAP_MARKER, script_tag, 1)
+        else:
+            rendered = script_tag + template
+
+        return _result_response(
+            req_id,
+            {
+                "contents": [
+                    {
+                        "uri": APP_RESOURCE_URI,
+                        "mimeType": APP_MIME_TYPE,
+                        "text": rendered,
+                        "_meta": self._resource_ui_meta(push_server),
+                    }
+                ]
+            },
+        )
 
     def _handle_tools_call(self, req_id: Any, params: dict[str, Any]) -> dict[str, Any]:
         tool_name = params.get("name")
@@ -649,11 +858,7 @@ class CcSocksMcpServer:
     def _tool_send_to_live_session(self, args: dict[str, Any]) -> dict[str, Any]:
         target = _require_target(args, "target")
         message = _require_str(args, "message")
-        raw_priority = _optional_str(args, "priority")
-        priority = "next" if raw_priority is None else raw_priority
-        if priority not in VALID_PRIORITIES:
-            valid = ", ".join(sorted(VALID_PRIORITIES))
-            raise ValueError(f"Invalid priority {priority!r}; expected one of: {valid}")
+        priority = _optional_priority(args)
         wait_for_reply = _optional_bool(args, "wait_for_reply", False)
         timeout_seconds = _optional_float(args, "timeout_seconds", 60.0)
         if timeout_seconds < 0:
@@ -846,10 +1051,57 @@ class CcSocksMcpServer:
         job_id = _require_str(args, "job_id")
         return self.runner.cancel_job(job_id=job_id)
 
+    def _tool_open_cc_socks_panel(self, args: dict[str, Any]) -> dict[str, Any]:
+        auto_wake = _optional_nullable_bool(args, "auto_wake")
+        target_mode = _optional_str(args, "target_mode")
+        if target_mode is not None and target_mode not in ("current", "new"):
+            raise ValueError("target_mode must be 'current' or 'new'")
+
+        self._ensure_push_server()
+        live_sessions = self.sessions.list_live_sessions(include_stale=False)
+        inbox = self.transport.read_inbox()
+        return {
+            "ok": True,
+            "peer_name": self.config.peer_name,
+            "live_sessions_count": len(live_sessions),
+            "inbox_count": len(inbox),
+            "auto_wake": True if auto_wake is None else auto_wake,
+            "target_mode": "current" if target_mode is None else target_mode,
+        }
+
+    def _tool_app_get_state(self, _args: dict[str, Any]) -> dict[str, Any]:
+        live_sessions = self.sessions.list_live_sessions(include_stale=False)
+        inbox = self.transport.read_inbox()
+        return {
+            "ok": True,
+            "peer_name": self.config.peer_name,
+            "live_sessions": [session.to_dict() for session in live_sessions],
+            "inbox": [msg.to_dict() for msg in inbox],
+            "latest_seq": self.transport.latest_seq(),
+        }
+
+    def _tool_app_send_message(self, args: dict[str, Any]) -> dict[str, Any]:
+        target = _require_target(args, "target")
+        message = _require_str(args, "message")
+        priority = _optional_priority(args)
+
+        live = self.sessions.resolve_live_session(target)
+        delivery = self.transport.send_message(live, message, priority=priority)
+        return {"ok": True, **delivery}
+
+    def _tool_app_clear_inbox(self, _args: dict[str, Any]) -> dict[str, Any]:
+        cleared = self.transport.read_inbox(clear=True)
+        return {
+            "ok": True,
+            "cleared_count": len(cleared),
+            "latest_seq": self.transport.latest_seq(),
+        }
+
     def serve_stdio(self, stdin: TextIO, stdout: TextIO) -> None:
         """Serve NDJSON JSON-RPC 2.0 requests from `stdin` to `stdout` until EOF."""
-        self.transport.start()
         try:
+            self.transport.start()
+            self._ensure_push_server()
             while True:
                 raw_line = stdin.readline()
                 if raw_line == "":
