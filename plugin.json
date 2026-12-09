@@ -1,7 +1,7 @@
 {
   "name": "cc-socks",
   "displayName": "Claude Code Sessions (cc-socks)",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Discover, inspect, and chat with live Claude Code terminal sessions over native cc-socks peer sockets, and spawn or fork headless claude -p subagents.",
   "logo": "assets/logo.svg",
   "repository": "https://github.com/hokanosekai/cc-socks-mcp",

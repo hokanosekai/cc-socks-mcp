@@ -343,8 +343,14 @@ def test_push_server_security_sse_wait_and_runtime_file(
             # 7. close() does NOT remove a runtime file owned by a different PID
             push2 = CcSocksPushServer(srv, peer_name="push-srv")
             push2.start()
+            other_runtime = {
+                "pid": 9999999,
+                "port": 12345,
+                "token": "other",
+                "peer_name": "push-srv",
+            }
             rt_file.write_text(
-                json.dumps({"pid": 9999999, "port": 12345, "token": "other", "peer_name": "push-srv"}),
+                json.dumps(other_runtime),
                 encoding="utf-8",
             )
             push2.close()
@@ -421,7 +427,16 @@ def test_cli_wait_inbox_arrival_timeout_and_missing_server(
             env["CC_SOCKS_PEER_NAME"] = "cli-wait-srv"
 
             proc = subprocess.run(
-                [sys.executable, "-m", "cc_socks_mcp", "wait-inbox", "--include-existing", "--json", "--timeout", "1.0"],
+                [
+                    sys.executable,
+                    "-m",
+                    "cc_socks_mcp",
+                    "wait-inbox",
+                    "--include-existing",
+                    "--json",
+                    "--timeout",
+                    "1.0",
+                ],
                 capture_output=True,
                 text=True,
                 env=env,
@@ -433,6 +448,34 @@ def test_cli_wait_inbox_arrival_timeout_and_missing_server(
             assert parsed["content"] == "hello from cli wait test"
             assert push.token not in proc.stdout
             assert push.token not in proc.stderr
+
+            # Auto-discover single live server when CC_SOCKS_PEER_NAME differs
+            monkeypatch.delenv("CC_SOCKS_PEER_NAME", raising=False)
+            rc_auto = cli_main(
+                ["wait-inbox", "--include-existing", "--json", "--timeout", "1.0"]
+            )
+            cap_auto = capsys.readouterr()
+            assert rc_auto == 0
+            assert json.loads(cap_auto.out)["content"] == "hello from cli wait test"
+
+            # Ambiguous when two live pointers exist and --peer-name is omitted
+            second_ptr = rt_root / "cc-socks-mcp" / "peer-other-live.json"
+            second_ptr.write_text(
+                json.dumps(
+                    {
+                        "pid": os.getpid(),
+                        "port": push.port,
+                        "token": push.token,
+                        "peer_name": "other-live",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            rc_ambig = cli_main(["wait-inbox", "--timeout", "0.2"])
+            cap_ambig = capsys.readouterr()
+            assert rc_ambig == 1
+            assert "Multiple running cc-socks-mcp servers found" in cap_ambig.err
+            second_ptr.unlink(missing_ok=True)
         finally:
             push.close()
             peer.close()
@@ -481,7 +524,9 @@ def test_mcp_resources_app_html_and_panel_tools(
             assert caps["resources"] == {}
 
             # 2. resources/list binds push server and exposes CSP connectDomains
-            res_list = server.handle_request({"jsonrpc": "2.0", "id": 2, "method": "resources/list"})
+            res_list = server.handle_request(
+                {"jsonrpc": "2.0", "id": 2, "method": "resources/list"}
+            )
             assert res_list is not None
             resources = res_list["result"]["resources"]
             assert len(resources) == 1
@@ -508,7 +553,7 @@ def test_mcp_resources_app_html_and_panel_tools(
             assert item["mimeType"] == APP_MIME_TYPE
             assert item["_meta"]["ui"]["csp"]["connectDomains"] == [expected_origin]
             html_text = item["text"]
-            assert f"window.__CC_SOCKS_PUSH__ = " in html_text
+            assert "window.__CC_SOCKS_PUSH__ = " in html_text
             assert "</script><script>alert" not in html_text
             assert "\\u003c/script\\u003e\\u003cscript\\u003e" in html_text
             assert "\\u0026" in html_text
@@ -620,9 +665,19 @@ def test_serve_stdio_binds_push_server_before_resources_list(
         server = CcSocksMcpServer(cfg)
 
         requests = [
-            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18"},
+            },
             {"jsonrpc": "2.0", "id": 2, "method": "resources/list"},
-            {"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": APP_RESOURCE_URI}},
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "resources/read",
+                "params": {"uri": APP_RESOURCE_URI},
+            },
         ]
         stdin = io.StringIO("\n".join(json.dumps(r) for r in requests) + "\n")
         stdout = io.StringIO()

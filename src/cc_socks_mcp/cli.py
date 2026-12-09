@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import http.client
 import json
 import math
 import os
@@ -13,12 +14,13 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 from cc_socks_mcp import __version__
 from cc_socks_mcp.config import Config, ConfigError, load_config
 from cc_socks_mcp.mcp_server import CcSocksMcpServer
-from cc_socks_mcp.push_server import runtime_file_path
+from cc_socks_mcp.push_server import runtime_dir, runtime_file_path
 from cc_socks_mcp.transport.cc_socks import PeerTransportError
 
 
@@ -100,47 +102,13 @@ def _sanitize_error_text(text: str, token: str) -> str:
     return text
 
 
-def _run_wait_inbox(args: argparse.Namespace, config: Config) -> int:
-    if not math.isfinite(args.timeout) or args.timeout <= 0:
-        print(
-            "cc-socks-mcp wait-inbox error: --timeout must be a positive finite number",
-            file=sys.stderr,
-        )
-        return 2
-
-    if args.since_seq is not None and args.since_seq < 0:
-        print("cc-socks-mcp wait-inbox error: --since-seq must be >= 0", file=sys.stderr)
-        return 2
-
-    raw_peer = args.peer_name
-    peer_name = (
-        raw_peer.strip()
-        if isinstance(raw_peer, str) and raw_peer.strip()
-        else config.peer_name
-    )
-    rt_path = runtime_file_path(peer_name)
-
+def _read_valid_pointer(path: Path) -> dict[str, Any] | None:
     try:
-        raw_rt = rt_path.read_text(encoding="utf-8")
-        rt_data = json.loads(raw_rt)
-    except FileNotFoundError:
-        print(
-            f"No running cc-socks-mcp server found for peer {peer_name!r} "
-            f"(missing runtime pointer at {rt_path}).",
-            file=sys.stderr,
-        )
-        return 1
+        rt_data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        print(
-            f"Unable to read runtime pointer for peer {peer_name!r} at {rt_path}.",
-            file=sys.stderr,
-        )
-        return 1
-
+        return None
     if not isinstance(rt_data, dict):
-        print(f"Malformed runtime pointer for peer {peer_name!r}.", file=sys.stderr)
-        return 1
-
+        return None
     pid = rt_data.get("pid")
     port = rt_data.get("port")
     token = rt_data.get("token")
@@ -154,12 +122,90 @@ def _run_wait_inbox(args: argparse.Namespace, config: Config) -> int:
         or not isinstance(token, str)
         or not token
     ):
+        return None
+    return rt_data
+
+
+def _discover_live_pointers() -> list[tuple[str, Path, dict[str, Any]]]:
+    rt_dir = runtime_dir()
+    if not rt_dir.is_dir():
+        return []
+    found: list[tuple[str, Path, dict[str, Any]]] = []
+    for candidate in sorted(rt_dir.glob("peer-*.json")):
+        data = _read_valid_pointer(candidate)
+        if data is None:
+            continue
+        name = data.get("peer_name")
+        if not isinstance(name, str) or not name.strip():
+            name = candidate.stem.removeprefix("peer-")
+        found.append((name, candidate, data))
+    return found
+
+
+def _run_wait_inbox(args: argparse.Namespace, config: Config) -> int:
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
         print(
-            f"cc-socks-mcp server for peer {peer_name!r} is not running "
-            "(stale or invalid pointer).",
+            "cc-socks-mcp wait-inbox error: --timeout must be a positive finite number",
+            file=sys.stderr,
+        )
+        return 2
+
+    if args.since_seq is not None and args.since_seq < 0:
+        print("cc-socks-mcp wait-inbox error: --since-seq must be >= 0", file=sys.stderr)
+        return 2
+
+    raw_peer = args.peer_name
+    explicit_peer = isinstance(raw_peer, str) and bool(raw_peer.strip())
+    peer_name = raw_peer.strip() if explicit_peer else config.peer_name
+    rt_path = runtime_file_path(peer_name)
+
+    rt_data: dict[str, Any] | None = None
+    if rt_path.exists():
+        rt_data = _read_valid_pointer(rt_path)
+        if rt_data is None and explicit_peer:
+            print(
+                f"cc-socks-mcp server for peer {peer_name!r} is not running "
+                "(stale or invalid pointer).",
+                file=sys.stderr,
+            )
+            return 1
+    elif explicit_peer:
+        print(
+            f"No running cc-socks-mcp server found for peer {peer_name!r} "
+            f"(missing runtime pointer at {rt_path}).",
             file=sys.stderr,
         )
         return 1
+
+    if rt_data is None:
+        live = _discover_live_pointers()
+        if len(live) == 1:
+            peer_name, rt_path, rt_data = live[0]
+        elif len(live) > 1:
+            names = ", ".join(repr(name) for name, _, _ in live)
+            print(
+                f"Multiple running cc-socks-mcp servers found ({names}); "
+                "specify --peer-name.",
+                file=sys.stderr,
+            )
+            return 1
+        elif rt_path.exists():
+            print(
+                f"cc-socks-mcp server for peer {peer_name!r} is not running "
+                "(stale or invalid pointer).",
+                file=sys.stderr,
+            )
+            return 1
+        else:
+            print(
+                f"No running cc-socks-mcp server found for peer {peer_name!r} "
+                f"(missing runtime pointer at {rt_path}).",
+                file=sys.stderr,
+            )
+            return 1
+
+    port = rt_data["port"]
+    token = rt_data["token"]
 
     if args.since_seq is not None:
         since_seq = args.since_seq
@@ -190,7 +236,7 @@ def _run_wait_inbox(args: argparse.Namespace, config: Config) -> int:
             file=sys.stderr,
         )
         return 1
-    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as exc:
         reason = _sanitize_error_text(str(exc), token)
         print(
             f"cc-socks-mcp wait-inbox connection error for peer {peer_name!r}: {reason}",

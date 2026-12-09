@@ -636,9 +636,9 @@ class CcSocksMcpServer:
                 self.runner.shutdown()
             finally:
                 try:
-                    self.push_server.close()
-                finally:
                     self.transport.close()
+                finally:
+                    self.push_server.close()
 
     def handle_request(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         """Handle a single decoded JSON-RPC 2.0 request/notification dict."""
