@@ -1,5 +1,7 @@
 # cc-socks-mcp
 
+[![Mentioned in Awesome Antigravity Plugins](https://img.shields.io/badge/Awesome-Antigravity%20Plugins-6366f1?logo=google&logoColor=white)](https://github.com/biTQ-m/awesome-antigravity-plugins)
+
 Zero-dependency Python 3.11+ stdio MCP server bridging **live interactive Claude Code terminals** (`cc-socks`, `peerProtocol: 1` Unix domain sockets) and **headless `claude -p` subagents**.
 
 ## Features
